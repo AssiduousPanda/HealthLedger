@@ -40,6 +40,13 @@ export default function PortalsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [lastAuthDebug, setLastAuthDebug] = useState<{
+    authorizationEndpoint: string;
+    clientId: string;
+    redirectUri: string;
+    scope: string;
+    aud: string;
+  } | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
 
   const [selectedPresetId, setSelectedPresetId] = useState<string>(PORTAL_PRESETS[0].id);
@@ -165,17 +172,54 @@ export default function PortalsPage() {
       });
 
       const preset = PORTAL_PRESETS.find((p) => p.portal_type === portal.portal_type);
+      const effectiveScope =
+        portal.portal_type === portalType && scopes.trim()
+          ? scopes.trim()
+          : (preset?.default_scopes ?? scopes.trim());
+      setLastAuthDebug({
+        authorizationEndpoint: discJson.authorization_endpoint,
+        clientId: portal.client_id,
+        redirectUri,
+        scope: effectiveScope,
+        aud: portal.fhir_base_url,
+      });
       const authUrl = buildSmartAuthorizeUrl({
         authorizationEndpoint: discJson.authorization_endpoint,
         clientId: portal.client_id,
         redirectUri,
-        scope: preset?.default_scopes ?? scopes,
+        scope: effectiveScope,
         state,
         codeChallenge,
         aud: portal.fhir_base_url,
       });
 
-      window.location.assign(authUrl);
+      const desktopAuth =
+        typeof window !== 'undefined'
+          ? (
+              window as Window & {
+                __HEALTHLEDGER_DESKTOP__?: {
+                  openPortalAuthWindow?: (payload: {
+                    authUrl: string;
+                    callbackUrl: string;
+                  }) => Promise<{ ok: boolean; cancelled?: boolean; error?: string }>;
+                };
+              }
+            ).__HEALTHLEDGER_DESKTOP__?.openPortalAuthWindow
+          : undefined;
+
+      if (desktopAuth) {
+        setNotice(
+          `Opened ${portal.organization_name} sign-in in a separate window. Close that window at any time to cancel.`,
+        );
+        const res = await desktopAuth({ authUrl, callbackUrl: redirectUri });
+        if (res.cancelled) {
+          setNotice('Portal sign-in window closed.');
+        } else if (!res.ok && res.error) {
+          throw new Error(res.error);
+        }
+      } else {
+        window.location.assign(authUrl);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to start SMART OAuth flow');
     }
@@ -228,6 +272,36 @@ export default function PortalsPage() {
           <div className="rounded-lg border border-[#BBF7D0] bg-[#ECFDF5] px-4 py-3 text-sm text-[#0F5132]">
             {notice}
           </div>
+        )}
+
+        {lastAuthDebug && (
+          <details className="rounded-lg border border-[#E2E6EC] bg-white px-4 py-3 text-xs text-[#475569]">
+            <summary className="cursor-pointer font-semibold text-[#0F172A]">
+              Last OAuth Request Diagnostics (compare against Epic App Registration)
+            </summary>
+            <dl className="mt-2.5 grid gap-1.5 font-mono">
+              <div>
+                <dt className="inline font-sans font-semibold text-[#0F172A]">Redirect URI: </dt>
+                <dd className="inline break-all">{lastAuthDebug.redirectUri}</dd>
+              </div>
+              <div>
+                <dt className="inline font-sans font-semibold text-[#0F172A]">Client ID: </dt>
+                <dd className="inline break-all">{lastAuthDebug.clientId}</dd>
+              </div>
+              <div>
+                <dt className="inline font-sans font-semibold text-[#0F172A]">Scopes: </dt>
+                <dd className="inline break-all">{lastAuthDebug.scope}</dd>
+              </div>
+              <div>
+                <dt className="inline font-sans font-semibold text-[#0F172A]">Audience (aud): </dt>
+                <dd className="inline break-all">{lastAuthDebug.aud}</dd>
+              </div>
+              <div>
+                <dt className="inline font-sans font-semibold text-[#0F172A]">Authorize URL: </dt>
+                <dd className="inline break-all">{lastAuthDebug.authorizationEndpoint}</dd>
+              </div>
+            </dl>
+          </details>
         )}
 
         {/* Missing EOB PDF Reminders */}

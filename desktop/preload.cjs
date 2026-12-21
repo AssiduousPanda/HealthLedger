@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('__HEALTHLEDGER_CONFIG__', {
 contextBridge.exposeInMainWorld('__HEALTHLEDGER_DESKTOP__', {
   isDesktop: true,
   openSetupWizard: () => ipcRenderer.invoke('healthledger:open-setup-wizard'),
+  openPortalAuthWindow: (payload) => ipcRenderer.invoke('healthledger:open-portal-auth', payload),
   checkForUpdates: () => ipcRenderer.invoke('healthledger:check-for-updates'),
   getAppVersion: () => ipcRenderer.invoke('healthledger:get-app-version'),
   setupApi: {

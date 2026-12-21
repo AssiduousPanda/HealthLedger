@@ -15,14 +15,36 @@ export interface PortalPreset {
 export const PORTAL_PRESETS: ReadonlyArray<PortalPreset> = [
   {
     id: 'epic-swedish-providence',
-    label: 'Swedish / Providence (Epic US Core R4)',
+    label: 'Swedish / Providence WA (Epic US Core R4)',
     portal_type: 'ehr_clinical',
     organization_name: 'Swedish / Providence Health',
-    fhir_base_url: 'https://fhir.providence.org/api/FHIR/R4',
-    default_scopes: 'openid fhirUser patient/Patient.read patient/Encounter.read patient/Observation.read offline_access',
+    fhir_base_url: 'https://haikuwa.providence.org/fhirproxy/api/FHIR/R4',
+    default_scopes: 'launch/patient openid fhirUser patient/Patient.read patient/Encounter.read patient/Observation.read',
     registrationUrl: 'https://fhir.epic.com/',
     setupNotes:
-      'Create a free Epic on FHIR Patient-Access app (Public client with PKCE, FHIR R4) and paste the Non-Production or Production Client ID below.',
+      'Create a free Epic on FHIR Patient-Access app (Public client with PKCE, FHIR R4), add your Redirect URI below, and paste your Production Client ID.',
+  },
+  {
+    id: 'epic-vmfh-commonspirit',
+    label: 'Virginia Mason Franciscan Health / CommonSpirit (Epic R4)',
+    portal_type: 'ehr_clinical',
+    organization_name: 'Virginia Mason Franciscan Health',
+    fhir_base_url: 'https://epicproxy.et1482.epichosted.com/APIProxyPRD/api/FHIR/R4',
+    default_scopes: 'launch/patient openid fhirUser patient/Patient.read patient/Encounter.read patient/Observation.read',
+    registrationUrl: 'https://fhir.epic.com/',
+    setupNotes:
+      'Uses the same Epic on FHIR Patient-Access Production Client ID (Public client with PKCE, FHIR R4) as Swedish/Providence.',
+  },
+  {
+    id: 'epic-sandbox',
+    label: 'Epic FHIR Sandbox (Test Patients)',
+    portal_type: 'ehr_clinical',
+    organization_name: 'Epic Sandbox (TEST)',
+    fhir_base_url: 'https://fhir.epic.com/interconnect-fhir-oauth/api/FHIR/R4',
+    default_scopes: 'launch/patient openid fhirUser patient/Patient.read patient/Encounter.read patient/Observation.read',
+    registrationUrl: 'https://fhir.epic.com/',
+    setupNotes:
+      'Use your Epic Non-Production Client ID and make sure the Redirect URI shown below (including http://localhost:34789/portals/callback for Desktop) is added to your Epic app.',
   },
   {
     id: 'regence-wa-aca',

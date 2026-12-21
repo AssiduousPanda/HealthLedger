@@ -193,6 +193,17 @@ function buildAppMenu() {
         },
         { type: 'separator' },
         {
+          label: 'Back to HealthLedger Vault',
+          accelerator: 'Alt+Left',
+          click: () => {
+            if (mainWindow && mainWindow.webContents.navigationHistory.canGoBack()) {
+              mainWindow.webContents.navigationHistory.goBack();
+            } else if (mainWindow && activeServerUrl) {
+              void mainWindow.loadURL(activeServerUrl);
+            }
+          },
+        },
+        {
           label: 'Reload Vault',
           accelerator: 'CmdOrCtrl+R',
           click: () => {
@@ -362,6 +373,64 @@ function registerIpcHandlers() {
       return shell.openExternal(url);
     }
     return undefined;
+  });
+
+  ipcMain.handle('healthledger:open-portal-auth', (_evt, payload) => {
+    const authUrl = typeof payload?.authUrl === 'string' ? payload.authUrl.trim() : '';
+    const callbackUrl = typeof payload?.callbackUrl === 'string' ? payload.callbackUrl.trim() : '';
+    if (!/^https:\/\//i.test(authUrl) || !callbackUrl.includes('/portals/callback')) {
+      return { ok: false, error: 'Invalid portal authorization URL.' };
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        resolve(result);
+      };
+
+      const authWin = new BrowserWindow({
+        width: 980,
+        height: 780,
+        parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+        title: 'Connect Health Portal — Close window to return to HealthLedger Vault',
+        autoHideMenuBar: true,
+        backgroundColor: '#ffffff',
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+        },
+      });
+
+      const handlePossibleCallback = (evt, targetUrl) => {
+        if (typeof targetUrl === 'string' && targetUrl.startsWith(callbackUrl)) {
+          evt.preventDefault();
+          finish({ ok: true, callbackUrl: targetUrl });
+          if (!authWin.isDestroyed()) {
+            authWin.close();
+          }
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.focus();
+            void mainWindow.loadURL(targetUrl);
+          }
+        }
+      };
+
+      authWin.webContents.on('will-redirect', handlePossibleCallback);
+      authWin.webContents.on('will-navigate', handlePossibleCallback);
+      authWin.on('closed', () => {
+        finish({ ok: false, cancelled: true });
+      });
+
+      void authWin.loadURL(authUrl).catch((err) => {
+        finish({ ok: false, error: err instanceof Error ? err.message : 'Failed to load portal login page.' });
+        if (!authWin.isDestroyed()) {
+          authWin.close();
+        }
+      });
+    });
   });
 
   ipcMain.handle('healthledger:ollama-status', () => ollamaManager.getOllamaStatus());

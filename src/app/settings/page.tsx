@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Cpu, Fingerprint, LogOut, Palette, Save, ShieldCheck, Trash2 } from 'lucide-react';
+import { AlertTriangle, Cpu, Fingerprint, LogOut, Palette, Save, ShieldCheck, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { useVault } from '@/components/vault/VaultProvider';
 import { checkOllamaHealth } from '@/lib/ai/ollama';
@@ -67,6 +67,7 @@ import {
   AUTO_LOCK_OPTIONS,
   PASSPHRASE_CADENCE_OPTIONS,
 } from '@/lib/vault/lockPolicy';
+import { clearLocalDeviceStorage, purgeAllHouseholdData } from '@/lib/vault/purgeVault';
 
 export default function SettingsPage() {
   const {
@@ -123,6 +124,47 @@ export default function SettingsPage() {
   const [customTextMode, setCustomTextMode] = useState(false);
   const [customVisionMode, setCustomVisionMode] = useState(false);
   const [activeTheme, setActiveTheme] = useState<ThemeId>('stone');
+
+  const [purgeConfirmText, setPurgeConfirmText] = useState('');
+  const [purgeBusy, setPurgeBusy] = useState<'records' | 'full' | null>(null);
+  const [purgeMsg, setPurgeMsg] = useState<string | null>(null);
+  const [purgeErr, setPurgeErr] = useState<string | null>(null);
+
+  async function handlePurgeVault(mode: 'records' | 'full') {
+    if (!household || purgeConfirmText.trim() !== 'DELETE EVERYTHING') return;
+    setPurgeBusy(mode);
+    setPurgeErr(null);
+    setPurgeMsg(null);
+    try {
+      const supabase = getSupabaseBrowserClient();
+      const res = await purgeAllHouseholdData(supabase, household.id, {
+        deleteHouseholdAndVault: mode === 'full',
+        userId: user?.id,
+      });
+
+      if (mode === 'full') {
+        try {
+          await forgetTrustedDevice();
+        } catch {
+          // Ignore if desktop trusted session is not configured
+        }
+        clearLocalDeviceStorage();
+        setPurgeConfirmText('');
+        await signOut();
+        return;
+      }
+
+      setPurgeConfirmText('');
+      await refreshAccountState();
+      setPurgeMsg(
+        `Wiped ${res.clearedTables.length} Supabase tables and ${res.deletedStorageObjects} encrypted file${res.deletedStorageObjects === 1 ? '' : 's'} from phi-vault. Your account and encryption keys remain active for a fresh start.`,
+      );
+    } catch (err) {
+      setPurgeErr(err instanceof Error ? err.message : 'Failed to purge stored data.');
+    } finally {
+      setPurgeBusy(null);
+    }
+  }
 
   async function refreshOllamaDetection(baseUrl: string) {
     const desktopOllama = getDesktopOllamaApi();
@@ -1169,6 +1211,99 @@ export default function SettingsPage() {
               {passBusy ? 'Re-wrapping DEK...' : 'Update master passphrase'}
             </button>
           </form>
+        </section>
+
+        {/* Danger Zone — Delete All Stored Data */}
+        <section className="rounded-xl border border-[#FECACA] bg-white p-6 space-y-5">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-[#B91C1C]" />
+            <div>
+              <h2 className="text-lg font-semibold text-[#B91C1C]">
+                Danger Zone — Delete All Stored Data
+              </h2>
+              <p className="mt-1 text-sm text-[#475569]">
+                Permanently remove all stored records and encrypted files to start fresh or close
+                out your vault. This cannot be undone (export a backup from{' '}
+                <strong>Backup &amp; audit</strong> first if you want a local copy).
+              </p>
+            </div>
+          </div>
+
+          <div className="grid gap-3 rounded-lg border border-[#E2E6EC] bg-[#F7F8F9] p-4 text-xs text-[#475569] sm:grid-cols-3">
+            <div>
+              <p className="font-semibold text-[#0F172A]">Vercel (App Host)</p>
+              <p className="mt-0.5">
+                Stateless — stores <strong>zero</strong> health records, documents, or encryption
+                keys.
+              </p>
+            </div>
+            <div>
+              <p className="font-semibold text-[#0F172A]">Supabase (Cloud Vault)</p>
+              <p className="mt-0.5">
+                Stores all encrypted database tables and private <code>phi-vault</code> document
+                blobs.
+              </p>
+            </div>
+            <div>
+              <p className="font-semibold text-[#0F172A]">This Device</p>
+              <p className="mt-0.5">
+                Stores local theme/AI settings and any optional desktop trusted-device session.
+              </p>
+            </div>
+          </div>
+
+          <div className="max-w-md">
+            <label htmlFor="purge-confirm" className="block text-sm font-medium text-[#0F172A]">
+              Type <code className="rounded bg-[#FEF2F2] px-1.5 py-0.5 text-[#B91C1C]">DELETE EVERYTHING</code>{' '}
+              to unlock permanent deletion
+            </label>
+            <input
+              id="purge-confirm"
+              type="text"
+              value={purgeConfirmText}
+              onChange={(e) => setPurgeConfirmText(e.target.value)}
+              placeholder="DELETE EVERYTHING"
+              autoComplete="off"
+              className="mt-1.5 w-full rounded-lg border border-[#FECACA] px-3.5 py-2 text-sm focus:border-[#B91C1C] focus:outline-none"
+            />
+          </div>
+
+          {purgeErr && (
+            <p className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2 text-sm text-[#B91C1C]">
+              {purgeErr}
+            </p>
+          )}
+          {purgeMsg && (
+            <p className="rounded-lg border border-[#BBF7D0] bg-[#ECFDF5] px-3.5 py-2 text-sm text-[#0F5132]">
+              {purgeMsg}
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            <button
+              type="button"
+              disabled={purgeBusy !== null || purgeConfirmText.trim() !== 'DELETE EVERYTHING'}
+              onClick={() => void handlePurgeVault('records')}
+              className="hl-transition inline-flex items-center gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-4 py-2 text-sm font-medium text-[#B91C1C] hover:bg-[#FEE2E2] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Trash2 className="h-4 w-4" />
+              {purgeBusy === 'records'
+                ? 'Wiping Supabase records & files...'
+                : 'Wipe all records & files (keep account)'}
+            </button>
+
+            <button
+              type="button"
+              disabled={purgeBusy !== null || purgeConfirmText.trim() !== 'DELETE EVERYTHING'}
+              onClick={() => void handlePurgeVault('full')}
+              className="hl-transition inline-flex items-center gap-2 rounded-lg bg-[#B91C1C] px-4 py-2 text-sm font-medium text-white hover:bg-[#991B1B] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Trash2 className="h-4 w-4" />
+              {purgeBusy === 'full'
+                ? 'Nuking vault & signing out...'
+                : 'Nuke everything (delete vault, keys, local data & sign out)'}
+            </button>
+          </div>
         </section>
 
         <section className="rounded-xl border border-[#E2E6EC] bg-white p-6 flex items-center justify-between">
