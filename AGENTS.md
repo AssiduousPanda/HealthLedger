@@ -5,7 +5,7 @@
 ## 1. Project Overview & Current Status
 - **App:** HealthLedger Vault — zero-knowledge healthcare financial ledger, longitudinal health record, insurance plan simulator, and local-AI document processor (`Next.js 16.5.1` + `Supabase` + `Vercel` + Windows `Electron 45` `.exe` desktop app).
 - **Spec Progress:** Phases 1, 1.5, 2, 3, 4, and 5 of `SPEC.md` (v4.1) are implemented and verified (5-Stage Spatial PDF Normalizer, 5-Way Document Router, Header-Bound EOB/Receipt/Statement/Premium/Save-It Parsers, Control-Total & Constraint Solver, Subset-Sum & Claim-Lineage `00 -> 01` Reconciler, and `AUTO-COPAY:<claim_id>` Grade B -> Grade A lifecycle).
-- **Current Release:** `v0.1.11` (`package.json` version `0.1.11`).
+- **Current Release:** `v0.1.12` (`package.json` version `0.1.12`).
 
 ### App Routes
 - `/` — Vault Overview (household metrics, YoY spending, HSA substantiation status; no duplicate import CTA)
@@ -31,6 +31,7 @@
   - Spawn `.next/standalone/server.js` using `utilityProcess.fork()` (not `ELECTRON_RUN_AS_NODE=1`, which causes Chromium/V8 init crashes).
   - Serve the Electron `BrowserWindow` at `http://localhost:<port>` (NOT `127.0.0.1`) so Windows Hello / `WebAuthn PRF` accepts `rp.id`.
   - Electron intercepts `localhost:11434` / `127.0.0.1:11434` requests to inject local Ollama CORS headers automatically.
+  - Electron SMART on FHIR OAuth (`healthledger:open-portal-auth`) opens portal login in a child `BrowserWindow` using the canonical HTTPS redirect URI (`https://healthledger-vault.vercel.app/portals/callback`), intercepts the HTTPS callback redirect, closes the pop-up, and forwards `?code=&state=` to the local Electron server so `http://localhost` never needs to be registered in Epic.
 - **Electron Packaging (`electron-builder.yml` & `package.json`):**
   - `extraResources` MUST explicitly include `.next/standalone/node_modules` -> `standalone/node_modules` with `filter: ['**/*']` (otherwise `electron-builder` strips nested `node_modules`).
   - `files` excludes duplicate Next.js / OCR (`tesseract.js`) / PDF (`pdfjs-dist`) / Excel (`read-excel-file`) / `@supabase` / `sharp` packages from `app.asar` because they are already in `resources/standalone/node_modules`, keeping the installer around ~132 MB.

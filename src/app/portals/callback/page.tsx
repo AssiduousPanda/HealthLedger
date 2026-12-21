@@ -59,6 +59,7 @@ function SmartCallbackInner() {
         const tokenJson = (await resp.json()) as {
           access_token?: string;
           refresh_token?: string;
+          patient?: string;
           expires_in?: number;
           error?: string;
         };
@@ -71,6 +72,7 @@ function SmartCallbackInner() {
         await savePortalTokens(supabase, household.id, pending.portalId, dek, {
           accessToken: tokenJson.access_token,
           refreshToken: tokenJson.refresh_token,
+          fhirPatientId: tokenJson.patient,
           expiresInSeconds: tokenJson.expires_in,
         });
 

@@ -33,8 +33,10 @@ import {
 import { listDecryptedEncounters } from '@/lib/vault/records';
 import type { ClinicalEncounter, ConnectedPortal, PortalType } from '@/types/database';
 
+const CANONICAL_HTTPS_CALLBACK_URL = 'https://healthledger-vault.vercel.app/portals/callback';
+
 export default function PortalsPage() {
-  const { household, user, dek, hmacKey } = useVault();
+  const { household, user, dek, hmacKey, isDesktopApp } = useVault();
   const [portals, setPortals] = useState<ConnectedPortal[]>([]);
   const [missingEobEncounters, setMissingEobEncounters] = useState<ClinicalEncounter[]>([]);
   const [loading, setLoading] = useState(true);
@@ -110,7 +112,11 @@ export default function PortalsPage() {
 
   const activePreset =
     PORTAL_PRESETS.find((p) => p.id === selectedPresetId) ?? PORTAL_PRESETS[0];
-  const redirectUri = `${originUrl}/portals/callback`;
+  // On Desktop (Electron), use the canonical HTTPS callback URL so Epic/insurers never reject http://localhost;
+  // Electron's OAuth popup intercepts the HTTPS redirect and forwards ?code=&state= to the local server.
+  const redirectUri = isDesktopApp
+    ? CANONICAL_HTTPS_CALLBACK_URL
+    : `${originUrl}/portals/callback`;
 
   async function handleSavePortal(e: React.FormEvent) {
     e.preventDefault();
@@ -160,14 +166,16 @@ export default function PortalsPage() {
 
       const { codeVerifier, codeChallenge } = await generatePkcePair();
       const state = crypto.randomUUID();
-      const redirectUri = `${window.location.origin}/portals/callback`;
+      const activeRedirectUri = isDesktopApp
+        ? CANONICAL_HTTPS_CALLBACK_URL
+        : `${window.location.origin}/portals/callback`;
 
       savePendingSmartAuth({
         portalId: portal.id,
         state,
         codeVerifier,
         tokenEndpoint: discJson.token_endpoint,
-        redirectUri,
+        redirectUri: activeRedirectUri,
         clientId: portal.client_id,
       });
 
@@ -179,14 +187,14 @@ export default function PortalsPage() {
       setLastAuthDebug({
         authorizationEndpoint: discJson.authorization_endpoint,
         clientId: portal.client_id,
-        redirectUri,
+        redirectUri: activeRedirectUri,
         scope: effectiveScope,
         aud: portal.fhir_base_url,
       });
       const authUrl = buildSmartAuthorizeUrl({
         authorizationEndpoint: discJson.authorization_endpoint,
         clientId: portal.client_id,
-        redirectUri,
+        redirectUri: activeRedirectUri,
         scope: effectiveScope,
         state,
         codeChallenge,
@@ -211,7 +219,7 @@ export default function PortalsPage() {
         setNotice(
           `Opened ${portal.organization_name} sign-in in a separate window. Close that window at any time to cancel.`,
         );
-        const res = await desktopAuth({ authUrl, callbackUrl: redirectUri });
+        const res = await desktopAuth({ authUrl, callbackUrl: activeRedirectUri });
         if (res.cancelled) {
           setNotice('Portal sign-in window closed.');
         } else if (!res.ok && res.error) {

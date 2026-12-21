@@ -44,7 +44,7 @@ export const PORTAL_PRESETS: ReadonlyArray<PortalPreset> = [
     default_scopes: 'launch/patient openid fhirUser patient/Patient.read patient/Encounter.read patient/Observation.read',
     registrationUrl: 'https://fhir.epic.com/',
     setupNotes:
-      'Use your Epic Non-Production Client ID and make sure the Redirect URI shown below (including http://localhost:34789/portals/callback for Desktop) is added to your Epic app.',
+      'Use your Epic Non-Production Client ID and register the HTTPS Redirect URI shown below (both Desktop and Web use this same HTTPS callback).',
   },
   {
     id: 'regence-wa-aca',

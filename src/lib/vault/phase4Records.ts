@@ -25,6 +25,39 @@ import type {
   PortalType,
 } from '@/types/database';
 
+export function encodePortalTokenPayload(
+  accessToken: string,
+  fhirPatientId?: string | null,
+): string {
+  const cleanPatient = fhirPatientId?.trim();
+  if (!cleanPatient) return accessToken;
+  return JSON.stringify({ v: 1, accessToken, patientId: cleanPatient });
+}
+
+export function decodePortalTokenPayload(raw: string): {
+  accessToken: string;
+  fhirPatientId: string | null;
+} {
+  if (raw.startsWith('{"v":1,')) {
+    try {
+      const parsed = JSON.parse(raw) as {
+        v?: number;
+        accessToken?: string;
+        patientId?: string;
+      };
+      if (parsed.v === 1 && typeof parsed.accessToken === 'string') {
+        return {
+          accessToken: parsed.accessToken,
+          fhirPatientId: typeof parsed.patientId === 'string' && parsed.patientId ? parsed.patientId : null,
+        };
+      }
+    } catch {
+      // Fall through to legacy plain-string token
+    }
+  }
+  return { accessToken: raw, fhirPatientId: null };
+}
+
 export async function listDecryptedPortals(
   supabase: SupabaseClient,
   householdId: string,
@@ -41,7 +74,7 @@ export async function listDecryptedPortals(
 
   return Promise.all(
     rows.map(async (row) => {
-      const [access_token, refresh_token] = await Promise.all([
+      const [rawAccessToken, refresh_token] = await Promise.all([
         decryptNullableString(
           dek,
           row.access_token_encrypted,
@@ -53,6 +86,7 @@ export async function listDecryptedPortals(
           aadForColumn('connected_portals', 'refresh_token_encrypted', row.id),
         ),
       ]);
+      const decodedToken = decodePortalTokenPayload(rawAccessToken);
       return {
         id: row.id,
         household_id: row.household_id,
@@ -61,8 +95,9 @@ export async function listDecryptedPortals(
         organization_name: row.organization_name,
         fhir_base_url: row.fhir_base_url,
         client_id: row.client_id,
-        access_token,
+        access_token: decodedToken.accessToken,
         refresh_token,
+        fhir_patient_id: decodedToken.fhirPatientId,
         token_expires_at: row.token_expires_at,
         last_sync_at: row.last_sync_at,
         created_at: row.created_at,
@@ -136,13 +171,15 @@ export async function savePortalTokens(
   tokens: {
     accessToken: string;
     refreshToken?: string;
+    fhirPatientId?: string;
     expiresInSeconds?: number;
   },
 ): Promise<void> {
+  const encodedAccess = encodePortalTokenPayload(tokens.accessToken, tokens.fhirPatientId);
   const [access_token_encrypted, refresh_token_encrypted] = await Promise.all([
     encryptNullableString(
       dek,
-      tokens.accessToken,
+      encodedAccess,
       aadForColumn('connected_portals', 'access_token_encrypted', portalId),
     ),
     tokens.refreshToken
@@ -230,10 +267,14 @@ export async function syncPortalNow(
   let importedLabs = 0;
   let skippedDuplicates = 0;
 
+  const patientParam = portal.fhir_patient_id
+    ? `patient=${encodeURIComponent(portal.fhir_patient_id)}&`
+    : '';
+
   if (portal.portal_type === 'payer_eob') {
     const bundle = await proxyFetchBundle(
       portal.fhir_base_url,
-      'ExplanationOfBenefit?_count=50',
+      `ExplanationOfBenefit?${patientParam}_count=50`,
       portal.access_token,
     );
     const resources = extractBundleEntries(bundle);
@@ -251,10 +292,14 @@ export async function syncPortalNow(
     }
   } else {
     const [encBundle, obsBundle] = await Promise.all([
-      proxyFetchBundle(portal.fhir_base_url, 'Encounter?_count=50', portal.access_token),
       proxyFetchBundle(
         portal.fhir_base_url,
-        'Observation?category=laboratory&_count=100',
+        `Encounter?${patientParam}_count=50`,
+        portal.access_token,
+      ),
+      proxyFetchBundle(
+        portal.fhir_base_url,
+        `Observation?${patientParam}category=laboratory&_count=100`,
         portal.access_token,
       ),
     ]);

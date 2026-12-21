@@ -486,6 +486,7 @@ export interface ConnectedPortal {
   client_id: string;
   access_token: string;
   refresh_token: string;
+  fhir_patient_id?: string | null;
   token_expires_at: string | null;
   last_sync_at: string | null;
   created_at: string;

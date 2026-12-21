@@ -9,6 +9,7 @@ import {
 } from '@/lib/fhir/mappers';
 import { buildSmartAuthorizeUrl, generatePkcePair } from '@/lib/fhir/smartAuth';
 import { validateSafeFhirUrl } from '@/lib/fhir/ssrf';
+import { decodePortalTokenPayload, encodePortalTokenPayload } from '@/lib/vault/phase4Records';
 
 vi.mock('@/lib/supabase/server', () => ({
   createSupabaseServerClient: vi.fn(async () => ({
@@ -138,6 +139,21 @@ describe('FHIR R4 Mappers (CARIN Blue Button & US Core)', () => {
 });
 
 describe('/api/fhir/proxy Auth Gate', () => {
+  it('encodes and decodes encrypted portal token payloads with Epic patient ID while remaining backwards-compatible with plain tokens', () => {
+    const encodedWithPatient = encodePortalTokenPayload('tok-abc', 'eAb3mDIBBcyUKslxEuWWtaA3');
+    expect(decodePortalTokenPayload(encodedWithPatient)).toEqual({
+      accessToken: 'tok-abc',
+      fhirPatientId: 'eAb3mDIBBcyUKslxEuWWtaA3',
+    });
+
+    const encodedWithoutPatient = encodePortalTokenPayload('tok-legacy', undefined);
+    expect(encodedWithoutPatient).toBe('tok-legacy');
+    expect(decodePortalTokenPayload('tok-legacy')).toEqual({
+      accessToken: 'tok-legacy',
+      fhirPatientId: null,
+    });
+  });
+
   it('rejects unauthenticated callers with 401', async () => {
     const res = await fhirProxyPost(
       new Request('https://vault.example.com/api/fhir/proxy', {

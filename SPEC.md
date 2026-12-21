@@ -699,7 +699,11 @@ create policy "hh_storage_delete" on storage.objects
 ### 4.3 Clinical, Payer & HealthKit Sync
 * **Primary Path (Day One):** Regence Claims CSV export + EOB PDF drop + MyChart PDF/record drop + iPhone Inbox.
 * **Apple HealthKit Shortcuts:** Verify available native metrics on iPhone (VO2Max, Resting HR, HRV, Workouts/Distance) → `POST` to `/api/inbox/healthkit`.
-* **Optional Phase 4 FHIR R4 Sync:** Swedish/Providence Epic (`fhir.epic.com` patient-facing US Core R4) + Regence Washington ACA CARIN Blue Button (`ExplanationOfBenefit` auto-stubbing that surfaces "Missing EOB PDF" reminders until the PDF is archived).
+* **Optional Phase 4 FHIR R4 Sync:**
+  * **Epic Standalone Launch (Public PKCE `S256`):** Presets for Swedish/Providence WA (`https://haikuwa.providence.org/fhirproxy/api/FHIR/R4`), Virginia Mason Franciscan Health / CommonSpirit (`https://epicproxy.et1482.epichosted.com/APIProxyPRD/api/FHIR/R4`), and Epic Sandbox (`https://fhir.epic.com/interconnect-fhir-oauth/api/FHIR/R4`), requesting `launch/patient openid fhirUser patient/Patient.read patient/Encounter.read patient/Observation.read`.
+  * **Unified HTTPS Redirect Interception (Desktop & Web):** Both Web and Electron Desktop send the canonical HTTPS `redirect_uri` (`https://healthledger-vault.vercel.app/portals/callback`) so Epic production never rejects `http://localhost`. In Electron (`desktop/main.cjs`), portal login opens in a dedicated child `BrowserWindow`; upon redirect to the HTTPS callback URL, Electron intercepts `will-redirect` / `will-navigate`, closes the pop-up, and forwards `?code=&state=` to the local `http://localhost:<port>/portals/callback` while exchanging the token using the original HTTPS `redirect_uri`.
+  * **Encrypted Patient Context & Scoped Queries:** The OAuth token response's `patient` ID is client-side encrypted alongside `access_token` inside `connected_portals.access_token_encrypted` (backwards-compatible v1 JSON envelope) and passed as `patient=<fhir_patient_id>` on Epic `Encounter`, `Observation`, and CARIN Blue Button `ExplanationOfBenefit` sync requests.
+  * **Payer CARIN Blue Button R4:** Regence Washington ACA & Premera Blue Cross `ExplanationOfBenefit` auto-stubbing that surfaces "Missing EOB PDF" reminders until the PDF is archived.
 
 ---
 
