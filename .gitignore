@@ -1,0 +1,28 @@
+# Dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+
+# Next.js
+/.next/
+/out/
+/build/
+/dist-desktop/
+next-env.d.ts
+
+# Env files
+.env
+.env*.local
+
+# Testing
+/coverage
+
+# Local PHI / EOB test corpus (never commit)
+/.local-corpus/
+
+# Debug & OS
+npm-debug.log*
+.DS_Store
+Thumbs.db
+*.tsbuildinfo

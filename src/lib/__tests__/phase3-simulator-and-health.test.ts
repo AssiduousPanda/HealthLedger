@@ -1,0 +1,437 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  POST as healthkitPost,
+  validateHealthKitPayload,
+} from '@/app/api/inbox/healthkit/route';
+import { resetRateLimitsForTesting } from '@/lib/inbox/rateLimit';
+import { parsePlanDocumentsText } from '@/lib/simulator/planDocParser';
+import {
+  computeHistoricalYearBaselines,
+  simulatePlanAnnualCost,
+} from '@/lib/simulator/planSimulator';
+import type { InsurancePlanRow } from '@/types/database';
+
+afterEach(() => {
+  resetRateLimitsForTesting();
+});
+
+function makePlan(overrides: Partial<InsurancePlanRow> = {}): InsurancePlanRow {
+  return {
+    id: 'plan-1',
+    household_id: 'hh-1',
+    plan_year: 2026,
+    carrier_name: 'Regence',
+    plan_name: 'Bronze HSA 3300',
+    plan_type: 'HDHP_HSA',
+    is_active_plan: true,
+    monthly_premium: 500,
+    estimated_monthly_aptc: 150,
+    employer_hsa_seed: 500,
+    annual_deductible_individual: 3300,
+    annual_deductible_family: 6600,
+    oop_max_individual: 6500,
+    oop_max_family: 13000,
+    coinsurance_rate: 0.2,
+    copay_rules_json: {},
+    sbc_storage_path: null,
+    sbc_encryption_iv: null,
+    benefit_booklet_storage_path: null,
+    benefit_booklet_encryption_iv: null,
+    created_at: '2026-01-01T00:00:00Z',
+    ...overrides,
+  };
+}
+
+describe('ACA & Employer Plan Simulator', () => {
+  it('prices is_preventive=true encounters at $0 pre-deductible and applies APTC + employer HSA seed', () => {
+    const hdhp = makePlan();
+    const res = simulatePlanAnnualCost(hdhp, [
+      {
+        id: 'e-prev',
+        service_date: '2026-02-01',
+        provider: 'Primary Care',
+        category: 'doctor_clinic',
+        is_preventive: true,
+        allowed_amount: 300,
+        billed_amount: 400,
+        patient_responsibility: 0,
+        include_in_plan_simulator: true,
+      },
+      {
+        id: 'e-spec',
+        service_date: '2026-03-01',
+        provider: 'Ortho',
+        category: 'specialist',
+        is_preventive: false,
+        allowed_amount: 4300,
+        billed_amount: 5000,
+        patient_responsibility: 3500,
+        include_in_plan_simulator: true,
+      },
+      {
+        id: 'e-excluded',
+        service_date: '2026-04-01',
+        provider: 'Cosmetic',
+        category: 'other',
+        is_preventive: false,
+        allowed_amount: 1000,
+        billed_amount: 1000,
+        patient_responsibility: 1000,
+        include_in_plan_simulator: false,
+      },
+    ]);
+
+    expect(res.preventiveCount).toBe(1);
+    expect(res.preventiveValueSaved).toBe(300);
+    // Deductible 3300 + 20% of remaining 1000 = 3500
+    expect(res.simulatedClaimsCost).toBe(3500);
+    expect(res.deductibleUsed).toBe(3300);
+    // 12 * (500 - 150) - 500 + 3500 = 4200 - 500 + 3500 = 7200
+    expect(res.annualNetPremiums).toBe(4200);
+    expect(res.netAnnualCost).toBe(7200);
+    expect(res.lines).toHaveLength(2);
+  });
+
+  it('caps member out-of-pocket at oop_max_individual and models PPO copay rules', () => {
+    const ppo = makePlan({
+      id: 'plan-ppo',
+      plan_type: 'PPO',
+      monthly_premium: 700,
+      estimated_monthly_aptc: 150,
+      employer_hsa_seed: 0,
+      annual_deductible_individual: 1500,
+      oop_max_individual: 4000,
+      coinsurance_rate: 0.2,
+      copay_rules_json: { doctor_clinic: 30, specialist: 60 },
+    });
+
+    const res = simulatePlanAnnualCost(ppo, [
+      {
+        id: 'e-doc',
+        service_date: '2026-01-10',
+        provider: 'PCP',
+        category: 'doctor_clinic',
+        is_preventive: false,
+        allowed_amount: 250,
+        billed_amount: 300,
+        patient_responsibility: 30,
+        include_in_plan_simulator: true,
+      },
+      {
+        id: 'e-hosp',
+        service_date: '2026-05-01',
+        provider: 'Hospital',
+        category: 'hospital',
+        is_preventive: false,
+        allowed_amount: 50000,
+        billed_amount: 70000,
+        patient_responsibility: 4000,
+        include_in_plan_simulator: true,
+      },
+    ]);
+
+    expect(res.lines[0].appliedRule).toBe('copay');
+    expect(res.lines[0].simulatedMemberCost).toBe(30);
+    expect(res.oopUsed).toBe(4000);
+    expect(res.simulatedClaimsCost).toBe(4000);
+  });
+});
+
+describe('/api/inbox/healthkit Validation & Security Guards', () => {
+  it('validates HealthKit payloads and rejects invalid dates or sources', () => {
+    const valid = validateHealthKitPayload({
+      metrics: [
+        {
+          recorded_date: '2026-12-16',
+          source: 'apple_health_vitals',
+          category: 'vitals',
+          metric_name: 'HRV',
+          metric_value: 58,
+          unit: 'ms',
+        },
+      ],
+    });
+    expect(valid).toHaveLength(1);
+
+    expect(() =>
+      validateHealthKitPayload({
+        metrics: [
+          {
+            recorded_date: 'not-a-date',
+            source: 'apple_health_vitals',
+            category: 'vitals',
+            metric_name: 'HRV',
+            metric_value: 58,
+            unit: 'ms',
+          },
+        ],
+      }),
+    ).toThrow(/recorded_date/i);
+
+    expect(() =>
+      validateHealthKitPayload({
+        metrics: [
+          {
+            recorded_date: '2026-12-16',
+            source: 'evil_source',
+            category: 'vitals',
+            metric_name: 'HRV',
+            metric_value: 58,
+            unit: 'ms',
+          },
+        ],
+      }),
+    ).toThrow(/invalid source/i);
+  });
+
+  it('enforces 401 auth, 413 body size limit, 400 validation, and 429 rate limit', async () => {
+    const res401 = await healthkitPost(
+      new Request('https://vault.example.com/api/inbox/healthkit', {
+        method: 'POST',
+        headers: { 'x-forwarded-for': '10.1.0.1' },
+      }),
+    );
+    expect(res401.status).toBe(401);
+
+    const token = 'hl_inbox_healthkit_test_token_123456';
+    const bigBody = 'x'.repeat(512 * 1024 + 50);
+    const res413 = await healthkitPost(
+      new Request('https://vault.example.com/api/inbox/healthkit', {
+        method: 'POST',
+        headers: {
+          'x-forwarded-for': '10.1.0.2',
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        body: bigBody,
+      }),
+    );
+    expect(res413.status).toBe(413);
+
+    const res400 = await healthkitPost(
+      new Request('https://vault.example.com/api/inbox/healthkit', {
+        method: 'POST',
+        headers: {
+          'x-forwarded-for': '10.1.0.3',
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ metrics: [] }),
+      }),
+    );
+    expect(res400.status).toBe(400);
+
+    for (let i = 0; i < 28; i++) {
+      await healthkitPost(
+        new Request('https://vault.example.com/api/inbox/healthkit', {
+          method: 'POST',
+          headers: {
+            'x-forwarded-for': '10.1.0.4',
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ metrics: [] }),
+        }),
+      );
+    }
+
+    const res429 = await healthkitPost(
+      new Request('https://vault.example.com/api/inbox/healthkit', {
+        method: 'POST',
+        headers: {
+          'x-forwarded-for': '10.1.0.4',
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ metrics: [] }),
+      }),
+    );
+    expect(res429.status).toBe(429);
+    expect(res429.headers.get('Retry-After')).toBeTruthy();
+  });
+});
+
+describe('Plan Benefit Document & Premium Statement Parser', () => {
+  it('extracts carrier, HDHP/HSA type, deductibles, OOP max, and coinsurance from SBC text', () => {
+    const sbc = `
+      Summary of Benefits and Coverage: What this Plan Covers & What You Pay For Covered Services
+      Regence BlueShield Bronze HDHP 3300 HSA
+      Coverage Period: 01/01/2026 - 12/31/2026
+      Plan Type: HDHP
+      What is the overall deductible? $3,300 Individual / $6,600 Family
+      What is the out-of-pocket limit for this plan? $6,500 Individual / $13,000 Family
+      After the deductible is met, you pay 20% coinsurance for in-network services.
+    `;
+
+    const parsed = parsePlanDocumentsText(sbc, ['regence-sbc-2026.pdf']);
+    expect(parsed.plan_year).toBe(2026);
+    expect(parsed.carrier_name).toBe('Regence BlueShield');
+    expect(parsed.plan_type).toBe('HDHP_HSA');
+    expect(parsed.annual_deductible_individual).toBe(3300);
+    expect(parsed.annual_deductible_family).toBe(6600);
+    expect(parsed.oop_max_individual).toBe(6500);
+    expect(parsed.oop_max_family).toBe(13000);
+    expect(parsed.coinsurance_rate).toBe(0.2);
+    expect(parsed.missingFields).toContain('Monthly premium');
+  });
+
+  it('extracts PPO premiums, APTC, copays, and employer HSA seed from combined statements', () => {
+    const combined = `
+      Premera Blue Cross
+      Plan Name: Heritage Signature Silver PPO
+      Plan Year: 2026
+      Gross Monthly Premium: $612.50
+      Advance Premium Tax Credit: $145.00
+      Employer HSA Contribution: $500.00
+      Annual Deductible: $1,500 Individual / $3,000 Family
+      Out-of-Pocket Maximum: $5,000 Individual / $10,000 Family
+      20% coinsurance after deductible
+      Primary care visit: $30 copay
+      Specialist visit: $60 copay
+      Generic drugs: $15 copay
+    `;
+
+    const parsed = parsePlanDocumentsText(combined, ['premera-sbc.pdf', 'rate-statement.pdf']);
+    expect(parsed.carrier_name).toBe('Premera Blue Cross');
+    expect(parsed.plan_type).toBe('PPO');
+    expect(parsed.plan_name).toBe('Heritage Signature Silver PPO');
+    expect(parsed.monthly_premium).toBe(612.5);
+    expect(parsed.estimated_monthly_aptc).toBe(145);
+    expect(parsed.employer_hsa_seed).toBe(500);
+    expect(parsed.annual_deductible_individual).toBe(1500);
+    expect(parsed.oop_max_individual).toBe(5000);
+    expect(parsed.copayDoctor).toBe('30');
+    expect(parsed.copaySpecialist).toBe('60');
+    expect(parsed.copayRx).toBe('15');
+    expect(parsed.primaryCareSummary).toContain('$30');
+    expect(parsed.specialistSummary).toContain('$60');
+    expect(parsed.genericDrugsSummary).toContain('$15');
+    expect(parsed.documentNotes).toContain('premera-sbc.pdf');
+    expect(parsed.missingFields).toEqual([]);
+  });
+
+  it('computes lastYear, worstYear, and bestYear baselines while ignoring premiums & excluded encounters', () => {
+    const baselines = computeHistoricalYearBaselines([
+      {
+        plan_year: 2024,
+        category: 'doctor_clinic',
+        allowed_amount: 600,
+        billed_amount: 800,
+        patient_responsibility: 100,
+        include_in_plan_simulator: true,
+      },
+      {
+        plan_year: 2025,
+        category: 'hospital',
+        allowed_amount: 14500,
+        billed_amount: 21000,
+        patient_responsibility: 4200,
+        include_in_plan_simulator: true,
+      },
+      {
+        plan_year: 2026,
+        category: 'specialist',
+        allowed_amount: 2200,
+        billed_amount: 2900,
+        patient_responsibility: 500,
+        include_in_plan_simulator: true,
+      },
+      {
+        plan_year: 2026,
+        category: 'premium',
+        allowed_amount: 9000,
+        billed_amount: 9000,
+        patient_responsibility: 9000,
+        include_in_plan_simulator: true,
+      },
+      {
+        plan_year: 2026,
+        category: 'other',
+        allowed_amount: 5000,
+        billed_amount: 5000,
+        patient_responsibility: 5000,
+        include_in_plan_simulator: false,
+      },
+    ]);
+
+    expect(baselines.lastYear?.year).toBe(2026);
+    expect(baselines.lastYear?.totalAllowed).toBe(2200);
+    expect(baselines.worstYear?.year).toBe(2025);
+    expect(baselines.worstYear?.totalAllowed).toBe(14500);
+    expect(baselines.bestYear?.year).toBe(2024);
+    expect(baselines.bestYear?.totalAllowed).toBe(600);
+  });
+
+  it('ignores benefit_details metadata on copay_rules_json while pricing numeric copays', () => {
+    const plan = makePlan({
+      plan_type: 'EPO',
+      copay_rules_json: {
+        doctor_clinic: 40,
+        benefit_details: {
+          network_name: 'Individual Signature',
+          primary_care_summary: 'First 2 visits $1, then $40',
+        },
+      },
+    });
+
+    const res = simulatePlanAnnualCost(plan, [
+      {
+        id: 'e-1',
+        service_date: '2026-02-01',
+        provider: 'PCP',
+        category: 'doctor_clinic',
+        is_preventive: false,
+        allowed_amount: 250,
+        billed_amount: 300,
+        patient_responsibility: 40,
+        include_in_plan_simulator: true,
+      },
+    ]);
+
+    expect(res.simulatedClaimsCost).toBe(40);
+    expect(res.lines[0].appliedRule).toBe('copay');
+  });
+
+  it('extracts multi-page Premera Benefit Booklet fields accurately despite TOC and 20% examples', () => {
+    const bookletText = `
+      Premera Blue Cross
+      Cascade Bronze
+      49831WA1940007 (01-2026)
+      Individual Signature Network
+
+      Table of Contents
+      Deductible ............................................. 9
+      Out-of-Pocket Maximum .................................. 9
+      Primary care visit .................................... 10
+
+      Summary of Cost-Shares (In-Network)
+      Individual deductible $6,000
+      Family deductible (embedded) $12,000
+      Individual out-of-pocket maximum $10,150
+      Family out-of-pocket maximum $20,300
+      Coinsurance 40%
+      Primary care visit
+      First 2 visits $1 copay, then $40
+      Specialist visit $100 copay
+      Preferred generic drugs $32 copay
+
+      How Coinsurance Works
+      Example: Suppose your coinsurance is 20% after you meet your deductible.
+    `;
+
+    const parsed = parsePlanDocumentsText(bookletText, ['Premera_Bronze_Benefits.pdf']);
+    expect(parsed.plan_year).toBe(2026);
+    expect(parsed.carrier_name).toBe('Premera Blue Cross');
+    expect(parsed.plan_name).toBe('Cascade Bronze');
+    expect(parsed.networkName).toBe('Individual Signature');
+    expect(parsed.annual_deductible_individual).toBe(6000);
+    expect(parsed.annual_deductible_family).toBe(12000);
+    expect(parsed.oop_max_individual).toBe(10150);
+    expect(parsed.oop_max_family).toBe(20300);
+    expect(parsed.coinsurance_rate).toBe(0.4);
+    expect(parsed.copayDoctor).toBe('40');
+    expect(parsed.primaryCareSummary).toContain('First 2 visits $1 copay, then $40');
+    expect(parsed.copaySpecialist).toBe('100');
+    expect(parsed.copayRx).toBe('32');
+  });
+});

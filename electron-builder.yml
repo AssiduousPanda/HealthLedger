@@ -1,0 +1,61 @@
+appId: com.healthledger.vault
+productName: HealthLedger Vault
+copyright: Copyright © 2026 HealthLedger Vault
+
+directories:
+  output: dist-desktop
+
+files:
+  - desktop/**/*
+  - '!desktop/generate-icon.mjs'
+  - '!desktop/prepare-standalone.mjs'
+  - package.json
+  - '!node_modules/next/**'
+  - '!node_modules/@next/**'
+  - '!node_modules/pdfjs-dist/**'
+  - '!node_modules/tesseract.js/**'
+  - '!node_modules/tesseract.js-core/**'
+  - '!node_modules/lucide-react/**'
+  - '!node_modules/react/**'
+  - '!node_modules/react-dom/**'
+  - '!node_modules/hash-wasm/**'
+  - '!node_modules/jszip/**'
+  - '!node_modules/read-excel-file/**'
+  - '!node_modules/@supabase/**'
+  - '!node_modules/sharp/**'
+  - '!node_modules/@img/**'
+
+extraResources:
+  - from: .next/standalone
+    to: standalone
+    filter:
+      - '**/*'
+  - from: .next/standalone/node_modules
+    to: standalone/node_modules
+    filter:
+      - '**/*'
+  - from: supabase/migrations
+    to: migrations
+    filter:
+      - '**/*'
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: desktop/icon.ico
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: HealthLedger Vault
+  artifactName: HealthLedger-Vault-Setup-${version}.${ext}
+
+publish:
+  - provider: github
+    owner: AssiduousPanda
+    repo: HealthLedger

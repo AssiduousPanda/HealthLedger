@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:;"
+    />
+    <title>HealthLedger Vault — Setup Wizard</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #081217;
+        --card: #0f1d24;
+        --card-border: #1e3540;
+        --text: #e9f2f5;
+        --muted: #8ea6b2;
+        --accent: #10b981;
+        --accent-hover: #059669;
+        --danger: #f43f5e;
+        --warn: #f59e0b;
+        --input: #091318;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+        background: radial-gradient(circle at top right, #0f2c2b 0%, var(--bg) 55%);
+        color: var(--text);
+        min-height: 100vh;
+        padding: 28px;
+      }
+
+      .container {
+        max-width: 780px;
+        margin: 0 auto;
+      }
+
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        margin-bottom: 20px;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+
+      .brand img {
+        width: 44px;
+        height: 44px;
+        border-radius: 10px;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 22px;
+        font-weight: 700;
+      }
+
+      .subtitle {
+        margin: 4px 0 0;
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      .version-pill {
+        font-size: 12px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: rgba(16, 185, 129, 0.14);
+        border: 1px solid rgba(16, 185, 129, 0.35);
+        color: #6ee7b7;
+      }
+
+      .card {
+        background: var(--card);
+        border: 1px solid var(--card-border);
+        border-radius: 14px;
+        padding: 20px;
+        margin-bottom: 16px;
+      }
+
+      .card h2 {
+        margin: 0 0 6px;
+        font-size: 16px;
+      }
+
+      .card p.help {
+        margin: 0 0 14px;
+        color: var(--muted);
+        font-size: 13px;
+        line-height: 1.5;
+      }
+
+      .tabs {
+        display: flex;
+        gap: 8px;
+        margin-bottom: 16px;
+      }
+
+      .tab-btn {
+        background: var(--input);
+        color: var(--muted);
+        border: 1px solid var(--card-border);
+        border-radius: 8px;
+        padding: 8px 14px;
+        font-size: 13px;
+        cursor: pointer;
+      }
+
+      .tab-btn.active {
+        background: rgba(16, 185, 129, 0.16);
+        border-color: var(--accent);
+        color: #ecfdf5;
+        font-weight: 600;
+      }
+
+      .hidden {
+        display: none !important;
+      }
+
+      .grid-2 {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+      }
+
+      label {
+        display: block;
+        font-size: 12px;
+        font-weight: 600;
+        color: #c2d4dd;
+        margin-bottom: 6px;
+      }
+
+      input,
+      select {
+        width: 100%;
+        padding: 9px 11px;
+        border-radius: 8px;
+        border: 1px solid var(--card-border);
+        background: var(--input);
+        color: var(--text);
+        font-size: 13px;
+      }
+
+      input:focus,
+      select:focus {
+        outline: none;
+        border-color: var(--accent);
+      }
+
+      .field {
+        margin-bottom: 12px;
+      }
+
+      .row {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+      }
+
+      .row > input,
+      .row > select {
+        flex: 1;
+      }
+
+      .btn {
+        border: none;
+        border-radius: 8px;
+        padding: 9px 14px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        color: #042f2e;
+      }
+
+      .btn-primary:hover {
+        background: var(--accent-hover);
+      }
+
+      .btn-secondary {
+        background: #172d37;
+        color: var(--text);
+        border: 1px solid var(--card-border);
+      }
+
+      .btn-secondary:hover {
+        background: #1e3b48;
+      }
+
+      .btn:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+
+      .link-btn {
+        background: none;
+        border: none;
+        padding: 0;
+        color: #34d399;
+        font-size: 12px;
+        cursor: pointer;
+        text-decoration: underline;
+      }
+
+      .status {
+        margin-top: 10px;
+        padding: 10px 12px;
+        border-radius: 8px;
+        font-size: 12.5px;
+        line-height: 1.4;
+      }
+
+      .status.ok {
+        background: rgba(16, 185, 129, 0.14);
+        border: 1px solid rgba(16, 185, 129, 0.35);
+        color: #a7f3d0;
+      }
+
+      .status.err {
+        background: rgba(244, 63, 94, 0.14);
+        border: 1px solid rgba(244, 63, 94, 0.4);
+        color: #fecdd3;
+      }
+
+      .status.info {
+        background: rgba(56, 189, 248, 0.12);
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        color: #bae6fd;
+      }
+
+      .footer-actions {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        margin-top: 18px;
+      }
+
+      .tiny {
+        font-size: 12px;
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <div class="header">
+        <div class="brand">
+          <img src="./icon.png" alt="HealthLedger Vault icon" />
+          <div>
+            <h1>HealthLedger Vault Setup</h1>
+            <p class="subtitle">
+              Connect your zero-knowledge Supabase vault and optional Vercel companion deployment.
+            </p>
+          </div>
+        </div>
+        <span id="app-version" class="version-pill">v1.0.0</span>
+      </div>
+
+      <div class="card">
+        <h2>1. Supabase Backend (Required)</h2>
+        <p class="help">
+          All encrypted health records, documents, and accounts live inside your own Supabase project.
+          Auto-provision creates the schema, Row-Level Security policies, and private storage bucket automatically.
+        </p>
+
+        <div class="tabs">
+          <button id="tab-auto" class="tab-btn active" type="button">
+            Auto-Provision with Supabase Token
+          </button>
+          <button id="tab-manual" class="tab-btn" type="button">
+            Enter Project URL &amp; Keys Manually
+          </button>
+        </div>
+
+        <div id="panel-auto">
+          <div class="field">
+            <label for="supabase-pat">
+              Supabase Personal Access Token (<code>sbp_...</code>)
+              — <button id="open-sb-tokens" class="link-btn" type="button">Create token in Supabase</button>
+            </label>
+            <div class="row">
+              <input
+                id="supabase-pat"
+                type="password"
+                placeholder="sbp_... (used once to provision, not stored)"
+                autocomplete="off"
+              />
+              <button id="btn-load-sb" class="btn btn-secondary" type="button">Load Projects</button>
+            </div>
+          </div>
+
+          <div id="sb-projects-section" class="hidden">
+            <div class="field">
+              <label for="sb-project-select">Select Existing Project</label>
+              <div class="row">
+                <select id="sb-project-select"></select>
+                <button id="btn-provision-sb" class="btn btn-primary" type="button">
+                  Provision Schema &amp; Fetch Keys
+                </button>
+              </div>
+            </div>
+
+            <details>
+              <summary class="tiny" style="cursor: pointer; margin-bottom: 10px;">
+                Or create a brand-new Supabase project
+              </summary>
+              <div class="grid-2">
+                <div class="field">
+                  <label for="sb-org-select">Organization</label>
+                  <select id="sb-org-select"></select>
+                </div>
+                <div class="field">
+                  <label for="sb-new-region">Region</label>
+                  <select id="sb-new-region">
+                    <option value="us-west-1">us-west-1 (N. California)</option>
+                    <option value="us-east-1">us-east-1 (N. Virginia)</option>
+                    <option value="eu-central-1">eu-central-1 (Frankfurt)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="grid-2">
+                <div class="field">
+                  <label for="sb-new-name">Project Name</label>
+                  <input id="sb-new-name" type="text" value="HealthLedger" />
+                </div>
+                <div class="field">
+                  <label for="sb-new-pass">Database Password</label>
+                  <input id="sb-new-pass" type="password" placeholder="Strong Postgres password" />
+                </div>
+              </div>
+              <button id="btn-create-sb" class="btn btn-secondary" type="button">
+                Create Project &amp; Provision Schema
+              </button>
+            </details>
+          </div>
+        </div>
+
+        <div id="panel-manual" class="hidden">
+          <div class="field">
+            <label for="supabase-url">Supabase Project URL</label>
+            <input
+              id="supabase-url"
+              type="url"
+              placeholder="https://your-project-ref.supabase.co"
+              autocomplete="off"
+            />
+          </div>
+          <div class="field">
+            <label for="supabase-publishable">Supabase Publishable Key (or Legacy Anon Key)</label>
+            <input
+              id="supabase-publishable"
+              type="password"
+              placeholder="sb_publishable_... or eyJ..."
+              autocomplete="off"
+            />
+          </div>
+          <div class="field">
+            <label for="supabase-service">
+              Supabase Service Role Key (Optional — only for iOS Shortcut Inbox / HealthKit uploads)
+            </label>
+            <input
+              id="supabase-service"
+              type="password"
+              placeholder="sb_secret_... (optional)"
+              autocomplete="off"
+            />
+          </div>
+        </div>
+
+        <div id="sb-status" class="status hidden"></div>
+      </div>
+
+      <div class="card">
+        <h2>2. Optional: Sync to Vercel &amp; Auto-Update Settings</h2>
+        <p class="help">
+          Skip this section if you are running HealthLedger purely as a Windows desktop app. If you also host a
+          web PWA on Vercel, push your keys to Vercel here.
+        </p>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="vercel-token">
+              Vercel API Token — <button id="open-vc-tokens" class="link-btn" type="button">Create token</button>
+            </label>
+            <input id="vercel-token" type="password" placeholder="Optional Vercel token" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="vercel-project">Vercel Project Name or ID</label>
+            <div class="row">
+              <input id="vercel-project" type="text" placeholder="e.g. healthledger-vault" />
+              <button id="btn-sync-vc" class="btn btn-secondary" type="button">Sync Env</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="github-token">
+            GitHub Update Token (Optional — only needed if auto-updating from a private GitHub repository)
+          </label>
+          <input
+            id="github-token"
+            type="password"
+            placeholder="github_pat_... (read-only Contents/Releases permission)"
+            autocomplete="off"
+          />
+        </div>
+
+        <div id="vc-status" class="status hidden"></div>
+      </div>
+
+      <div class="footer-actions">
+        <span class="tiny">Secrets are encrypted locally with Windows DPAPI (`safeStorage`).</span>
+        <button id="btn-save-launch" class="btn btn-primary" type="button">
+          Save &amp; Launch HealthLedger Vault
+        </button>
+      </div>
+    </div>
+
+    <script src="./setup-renderer.js"></script>
+  </body>
+</html>

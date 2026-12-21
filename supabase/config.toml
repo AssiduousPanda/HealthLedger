@@ -1,0 +1,14 @@
+# Supabase CLI configuration for HealthLedger Vault
+# Docs: https://supabase.com/docs/guides/local-development/cli/config
+
+project_id = "healthledger-vault"
+
+[db]
+major_version = 17
+
+[auth]
+site_url = "http://localhost:3000"
+additional_redirect_urls = ["http://localhost:3000/**"]
+
+[auth.email]
+enable_signup = true

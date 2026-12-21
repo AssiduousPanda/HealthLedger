@@ -1,0 +1,53 @@
+{
+  "name": "healthledger-vault",
+  "version": "0.1.10",
+  "description": "Zero-knowledge healthcare financial ledger, HSA vault, and local AI document processor",
+  "author": "HealthLedger Vault",
+  "private": true,
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "verify": "npm run typecheck && npm run lint && npm run test",
+    "setup": "node scripts/setup.mjs",
+    "setup:check": "node scripts/setup.mjs --check",
+    "db:push": "npx supabase db push",
+    "desktop:prepare": "node desktop/prepare-standalone.mjs",
+    "desktop:dev": "electron .",
+    "desktop:build": "node desktop/prepare-standalone.mjs && electron-builder --win --config electron-builder.yml --publish never"
+  },
+  "dependencies": {
+    "@supabase/ssr": "0.12.7",
+    "@supabase/supabase-js": "2.120.1",
+    "electron-updater": "^6.8.11",
+    "hash-wasm": "4.12.0",
+    "jszip": "3.10.1",
+    "lucide-react": "0.563.0",
+    "next": "16.5.1",
+    "pdfjs-dist": "6.5.438",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "read-excel-file": "9.3.29",
+    "tesseract.js": "7.0.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "4.2.1",
+    "@types/node": "25.3.0",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "@vitest/coverage-v8": "^4.1.12",
+    "electron": "^45.8.0",
+    "electron-builder": "^26.18.0",
+    "eslint": "9.39.2",
+    "eslint-config-next": "16.5.1",
+    "tailwindcss": "4.2.1",
+    "typescript": "5.9.3",
+    "vitest": "^4.1.12"
+  }
+}

@@ -1,0 +1,292 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  aadForColumn,
+  decryptNullableString,
+  encryptNullableString,
+} from '@/lib/crypto/aes';
+import {
+  extractBundleEntries,
+  mapFhirEncounterToDraft,
+  mapFhirEobToEncounter,
+  mapFhirObservationToMetric,
+  type FhirEncounterResource,
+  type FhirExplanationOfBenefit,
+  type FhirObservationResource,
+} from '@/lib/fhir/mappers';
+import { createEncryptedMetric } from '@/lib/vault/phase3Records';
+import {
+  listDecryptedEncounters,
+  upsertEncryptedEncounter,
+  type VaultCryptoContext,
+} from '@/lib/vault/records';
+import type {
+  ConnectedPortal,
+  ConnectedPortalRow,
+  PortalType,
+} from '@/types/database';
+
+export async function listDecryptedPortals(
+  supabase: SupabaseClient,
+  householdId: string,
+  dek: CryptoKey,
+): Promise<ConnectedPortal[]> {
+  const { data, error } = await supabase
+    .from('connected_portals')
+    .select('*')
+    .eq('household_id', householdId)
+    .order('created_at', { ascending: false });
+
+  if (error) throw new Error(error.message);
+  const rows = (data ?? []) as ConnectedPortalRow[];
+
+  return Promise.all(
+    rows.map(async (row) => {
+      const [access_token, refresh_token] = await Promise.all([
+        decryptNullableString(
+          dek,
+          row.access_token_encrypted,
+          aadForColumn('connected_portals', 'access_token_encrypted', row.id),
+        ),
+        decryptNullableString(
+          dek,
+          row.refresh_token_encrypted,
+          aadForColumn('connected_portals', 'refresh_token_encrypted', row.id),
+        ),
+      ]);
+      return {
+        id: row.id,
+        household_id: row.household_id,
+        user_id: row.user_id,
+        portal_type: row.portal_type,
+        organization_name: row.organization_name,
+        fhir_base_url: row.fhir_base_url,
+        client_id: row.client_id,
+        access_token,
+        refresh_token,
+        token_expires_at: row.token_expires_at,
+        last_sync_at: row.last_sync_at,
+        created_at: row.created_at,
+      };
+    }),
+  );
+}
+
+export async function upsertConnectedPortal(
+  supabase: SupabaseClient,
+  householdId: string,
+  userId: string,
+  dek: CryptoKey,
+  input: {
+    id?: string;
+    portal_type: PortalType;
+    organization_name: string;
+    fhir_base_url: string;
+    client_id: string;
+    access_token?: string;
+    refresh_token?: string;
+    token_expires_at?: string | null;
+  },
+): Promise<string> {
+  const id = input.id ?? crypto.randomUUID();
+  const [access_token_encrypted, refresh_token_encrypted] = await Promise.all([
+    encryptNullableString(
+      dek,
+      input.access_token,
+      aadForColumn('connected_portals', 'access_token_encrypted', id),
+    ),
+    encryptNullableString(
+      dek,
+      input.refresh_token,
+      aadForColumn('connected_portals', 'refresh_token_encrypted', id),
+    ),
+  ]);
+
+  const payload = {
+    id,
+    household_id: householdId,
+    user_id: userId,
+    portal_type: input.portal_type,
+    organization_name: input.organization_name.trim(),
+    fhir_base_url: input.fhir_base_url.trim().replace(/\/+$/, ''),
+    client_id: input.client_id.trim(),
+    ...(input.access_token !== undefined ? { access_token_encrypted } : {}),
+    ...(input.refresh_token !== undefined ? { refresh_token_encrypted } : {}),
+    ...(input.token_expires_at !== undefined
+      ? { token_expires_at: input.token_expires_at }
+      : {}),
+  };
+
+  const { error } = input.id
+    ? await supabase
+        .from('connected_portals')
+        .update(payload)
+        .eq('id', id)
+        .eq('household_id', householdId)
+    : await supabase.from('connected_portals').insert(payload);
+
+  if (error) throw new Error(error.message);
+  return id;
+}
+
+export async function savePortalTokens(
+  supabase: SupabaseClient,
+  householdId: string,
+  portalId: string,
+  dek: CryptoKey,
+  tokens: {
+    accessToken: string;
+    refreshToken?: string;
+    expiresInSeconds?: number;
+  },
+): Promise<void> {
+  const [access_token_encrypted, refresh_token_encrypted] = await Promise.all([
+    encryptNullableString(
+      dek,
+      tokens.accessToken,
+      aadForColumn('connected_portals', 'access_token_encrypted', portalId),
+    ),
+    tokens.refreshToken
+      ? encryptNullableString(
+          dek,
+          tokens.refreshToken,
+          aadForColumn('connected_portals', 'refresh_token_encrypted', portalId),
+        )
+      : Promise.resolve(undefined),
+  ]);
+
+  const expiresAt = tokens.expiresInSeconds
+    ? new Date(Date.now() + tokens.expiresInSeconds * 1000).toISOString()
+    : null;
+
+  const { error } = await supabase
+    .from('connected_portals')
+    .update({
+      access_token_encrypted,
+      ...(refresh_token_encrypted !== undefined ? { refresh_token_encrypted } : {}),
+      token_expires_at: expiresAt,
+    })
+    .eq('id', portalId)
+    .eq('household_id', householdId);
+
+  if (error) throw new Error(error.message);
+}
+
+export async function deleteConnectedPortal(
+  supabase: SupabaseClient,
+  householdId: string,
+  portalId: string,
+): Promise<void> {
+  const { error } = await supabase
+    .from('connected_portals')
+    .delete()
+    .eq('id', portalId)
+    .eq('household_id', householdId);
+  if (error) throw new Error(error.message);
+}
+
+export interface PortalSyncResult {
+  importedEncounters: number;
+  importedLabs: number;
+  skippedDuplicates: number;
+}
+
+async function proxyFetchBundle(
+  fhirBaseUrl: string,
+  resourcePath: string,
+  accessToken: string,
+): Promise<unknown> {
+  const resp = await fetch('/api/fhir/proxy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'fetch_bundle',
+      fhirBaseUrl,
+      resourcePath,
+      accessToken,
+    }),
+  });
+  const json = await resp.json();
+  if (!resp.ok) {
+    throw new Error((json as { error?: string }).error ?? `FHIR sync failed (${resp.status})`);
+  }
+  return json;
+}
+
+export async function syncPortalNow(
+  supabase: SupabaseClient,
+  ctx: VaultCryptoContext,
+  userId: string,
+  portal: ConnectedPortal,
+): Promise<PortalSyncResult> {
+  if (!portal.access_token) {
+    throw new Error('Portal is not authorized yet. Click Connect / Re-authorize first.');
+  }
+
+  const existing = await listDecryptedEncounters(supabase, ctx);
+  const knownEobIds = new Set(existing.map((e) => e.payer_eob_fhir_id).filter(Boolean));
+  const knownFhirEncIds = new Set(existing.map((e) => e.fhir_encounter_id).filter(Boolean));
+
+  let importedEncounters = 0;
+  let importedLabs = 0;
+  let skippedDuplicates = 0;
+
+  if (portal.portal_type === 'payer_eob') {
+    const bundle = await proxyFetchBundle(
+      portal.fhir_base_url,
+      'ExplanationOfBenefit?_count=50',
+      portal.access_token,
+    );
+    const resources = extractBundleEntries(bundle);
+    for (const res of resources) {
+      if (res.resourceType !== 'ExplanationOfBenefit' || !res.id) continue;
+      const eob = res as unknown as FhirExplanationOfBenefit;
+      if (knownEobIds.has(eob.id)) {
+        skippedDuplicates++;
+        continue;
+      }
+      const draft = mapFhirEobToEncounter(eob, portal.id);
+      await upsertEncryptedEncounter(supabase, ctx, draft);
+      knownEobIds.add(eob.id);
+      importedEncounters++;
+    }
+  } else {
+    const [encBundle, obsBundle] = await Promise.all([
+      proxyFetchBundle(portal.fhir_base_url, 'Encounter?_count=50', portal.access_token),
+      proxyFetchBundle(
+        portal.fhir_base_url,
+        'Observation?category=laboratory&_count=100',
+        portal.access_token,
+      ),
+    ]);
+
+    for (const res of extractBundleEntries(encBundle)) {
+      if (res.resourceType !== 'Encounter' || !res.id) continue;
+      const enc = res as unknown as FhirEncounterResource;
+      if (knownFhirEncIds.has(enc.id)) {
+        skippedDuplicates++;
+        continue;
+      }
+      const draft = mapFhirEncounterToDraft(enc, portal.id);
+      await upsertEncryptedEncounter(supabase, ctx, draft);
+      knownFhirEncIds.add(enc.id);
+      importedEncounters++;
+    }
+
+    for (const res of extractBundleEntries(obsBundle)) {
+      if (res.resourceType !== 'Observation') continue;
+      const metric = mapFhirObservationToMetric(res as unknown as FhirObservationResource);
+      if (!metric) continue;
+      await createEncryptedMetric(supabase, ctx.householdId, userId, ctx.dek, metric);
+      importedLabs++;
+    }
+  }
+
+  const { error: updErr } = await supabase
+    .from('connected_portals')
+    .update({ last_sync_at: new Date().toISOString() })
+    .eq('id', portal.id)
+    .eq('household_id', ctx.householdId);
+  if (updErr) throw new Error(updErr.message);
+
+  return { importedEncounters, importedLabs, skippedDuplicates };
+}
