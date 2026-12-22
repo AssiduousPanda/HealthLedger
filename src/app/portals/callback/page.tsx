@@ -1,6 +1,6 @@
 'use client';
 
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { AppShell } from '@/components/layout/AppShell';
@@ -15,9 +15,11 @@ function SmartCallbackInner() {
   const { household, dek } = useVault();
   const [statusMessage, setStatusMessage] = useState('Completing SMART on FHIR OAuth exchange...');
   const [error, setError] = useState<string | null>(null);
+  const handledRef = useRef(false);
 
   useEffect(() => {
-    if (!household || !dek) return;
+    if (!household || !dek || handledRef.current) return;
+    handledRef.current = true;
     let cancelled = false;
 
     async function completeOAuth() {

@@ -407,22 +407,12 @@ function registerIpcHandlers() {
       const handlePossibleCallback = (evt, targetUrl) => {
         if (typeof targetUrl === 'string' && targetUrl.startsWith(callbackUrl)) {
           evt.preventDefault();
-          let localTarget = targetUrl;
-          if (activeServerUrl) {
-            try {
-              const parsed = new URL(targetUrl);
-              localTarget = `${activeServerUrl}/portals/callback${parsed.search}`;
-            } catch {
-              // Fallback to raw targetUrl if parsing fails
-            }
-          }
           finish({ ok: true, callbackUrl: targetUrl });
           if (!authWin.isDestroyed()) {
             authWin.close();
           }
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.focus();
-            void mainWindow.loadURL(localTarget);
           }
         }
       };

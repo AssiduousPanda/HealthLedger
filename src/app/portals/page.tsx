@@ -27,6 +27,7 @@ import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import {
   deleteConnectedPortal,
   listDecryptedPortals,
+  savePortalTokens,
   syncPortalNow,
   upsertConnectedPortal,
 } from '@/lib/vault/phase4Records';
@@ -209,22 +210,87 @@ export default function PortalsPage() {
                   openPortalAuthWindow?: (payload: {
                     authUrl: string;
                     callbackUrl: string;
-                  }) => Promise<{ ok: boolean; cancelled?: boolean; error?: string }>;
+                  }) => Promise<{
+                    ok: boolean;
+                    callbackUrl?: string;
+                    cancelled?: boolean;
+                    error?: string;
+                  }>;
                 };
               }
             ).__HEALTHLEDGER_DESKTOP__?.openPortalAuthWindow
           : undefined;
 
       if (desktopAuth) {
+        if (!household || !dek) {
+          throw new Error('Unlock your vault before connecting a portal.');
+        }
         setNotice(
           `Opened ${portal.organization_name} sign-in in a separate window. Close that window at any time to cancel.`,
         );
         const res = await desktopAuth({ authUrl, callbackUrl: activeRedirectUri });
         if (res.cancelled) {
           setNotice('Portal sign-in window closed.');
-        } else if (!res.ok && res.error) {
-          throw new Error(res.error);
+          return;
         }
+        if (!res.ok || !res.callbackUrl) {
+          throw new Error(res.error ?? 'Portal authorization did not complete.');
+        }
+
+        const parsedCallback = new URL(res.callbackUrl);
+        const cbError = parsedCallback.searchParams.get('error');
+        if (cbError) {
+          throw new Error(parsedCallback.searchParams.get('error_description') || cbError);
+        }
+        const cbCode = parsedCallback.searchParams.get('code');
+        const cbState = parsedCallback.searchParams.get('state');
+        if (!cbCode || !cbState) {
+          throw new Error('Portal redirect did not include an authorization code or state.');
+        }
+        if (cbState !== state) {
+          throw new Error('OAuth state mismatch. Please try connecting again.');
+        }
+
+        setNotice(`Completing ${portal.organization_name} token exchange...`);
+        const tokenResp = await fetch('/api/fhir/proxy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'token',
+            tokenEndpoint: discJson.token_endpoint,
+            grantType: 'authorization_code',
+            clientId: portal.client_id,
+            code: cbCode,
+            redirectUri: activeRedirectUri,
+            codeVerifier,
+          }),
+        });
+        const tokenJson = (await tokenResp.json()) as {
+          access_token?: string;
+          refresh_token?: string;
+          patient?: string;
+          expires_in?: number;
+          error?: string;
+          details?: { error_description?: string; error?: string };
+        };
+        if (!tokenResp.ok || !tokenJson.access_token) {
+          const detail = tokenJson.details?.error_description || tokenJson.details?.error;
+          throw new Error(
+            `${tokenJson.error ?? 'Token exchange failed'}${detail ? ` — ${detail}` : ''}`,
+          );
+        }
+
+        const supabase = getSupabaseBrowserClient();
+        await savePortalTokens(supabase, household.id, portal.id, dek, {
+          accessToken: tokenJson.access_token,
+          refreshToken: tokenJson.refresh_token,
+          fhirPatientId: tokenJson.patient,
+          expiresInSeconds: tokenJson.expires_in,
+        });
+        await loadData();
+        setNotice(
+          `Connected ${portal.organization_name} and encrypted your access token. Click Sync now to import records.`,
+        );
       } else {
         window.location.assign(authUrl);
       }
