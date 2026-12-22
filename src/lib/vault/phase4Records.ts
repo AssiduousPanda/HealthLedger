@@ -225,6 +225,34 @@ export interface PortalSyncResult {
   importedEncounters: number;
   importedLabs: number;
   skippedDuplicates: number;
+  warnings: string[];
+}
+
+function extractFhirErrorDiagnostics(details: unknown, wwwAuthenticate?: string): string {
+  if (details && typeof details === 'object') {
+    const obj = details as {
+      issue?: Array<{ diagnostics?: string; details?: { text?: string }; code?: string }>;
+      error_description?: string;
+      message?: string;
+    };
+    if (Array.isArray(obj.issue) && obj.issue.length > 0) {
+      const parts = obj.issue
+        .map((i) => i.diagnostics || i.details?.text || i.code)
+        .filter(Boolean);
+      if (parts.length > 0) return parts.join(' | ');
+    }
+    const fallback = obj.error_description || obj.message;
+    if (fallback) return fallback;
+  }
+  if (wwwAuthenticate) {
+    const errMatch = wwwAuthenticate.match(/error="([^"]+)"/i);
+    const descMatch = wwwAuthenticate.match(/error_description="([^"]+)"/i);
+    if (errMatch || descMatch) {
+      return [errMatch?.[1], descMatch?.[1]].filter(Boolean).join(': ');
+    }
+    return wwwAuthenticate;
+  }
+  return '';
 }
 
 async function proxyFetchBundle(
@@ -242,9 +270,17 @@ async function proxyFetchBundle(
       accessToken,
     }),
   });
-  const json = await resp.json();
+  const json = (await resp.json().catch(() => ({}))) as {
+    error?: string;
+    details?: unknown;
+    wwwAuthenticate?: string;
+  };
   if (!resp.ok) {
-    throw new Error((json as { error?: string }).error ?? `FHIR sync failed (${resp.status})`);
+    const diag = extractFhirErrorDiagnostics(json.details, json.wwwAuthenticate);
+    const baseMsg = json.error ?? `FHIR sync failed (${resp.status})`;
+    throw new Error(
+      `${baseMsg} on "${resourcePath}"${diag ? ` — ${diag}` : ''}`,
+    );
   }
   return json;
 }
@@ -266,6 +302,7 @@ export async function syncPortalNow(
   let importedEncounters = 0;
   let importedLabs = 0;
   let skippedDuplicates = 0;
+  const warnings: string[] = [];
 
   const patientParam = portal.fhir_patient_id
     ? `patient=${encodeURIComponent(portal.fhir_patient_id)}&`
@@ -291,7 +328,7 @@ export async function syncPortalNow(
       importedEncounters++;
     }
   } else {
-    const [encBundle, obsBundle] = await Promise.all([
+    const [encRes, obsRes] = await Promise.allSettled([
       proxyFetchBundle(
         portal.fhir_base_url,
         `Encounter?${patientParam}_count=50`,
@@ -304,25 +341,48 @@ export async function syncPortalNow(
       ),
     ]);
 
-    for (const res of extractBundleEntries(encBundle)) {
-      if (res.resourceType !== 'Encounter' || !res.id) continue;
-      const enc = res as unknown as FhirEncounterResource;
-      if (knownFhirEncIds.has(enc.id)) {
-        skippedDuplicates++;
-        continue;
-      }
-      const draft = mapFhirEncounterToDraft(enc, portal.id);
-      await upsertEncryptedEncounter(supabase, ctx, draft);
-      knownFhirEncIds.add(enc.id);
-      importedEncounters++;
+    if (encRes.status === 'rejected' && obsRes.status === 'rejected') {
+      const hint = !portal.fhir_patient_id
+        ? ' (No FHIR patient ID was saved on this token — click Re-authorize first.)'
+        : ' (Verify Encounter.Search (R4) and Observation.Search (Labs, R4) are selected under Incoming APIs on fhir.epic.com.)';
+      const e1 = encRes.reason instanceof Error ? encRes.reason.message : String(encRes.reason);
+      const e2 = obsRes.reason instanceof Error ? obsRes.reason.message : String(obsRes.reason);
+      throw new Error(`${e1}; ${e2}${hint}`);
     }
 
-    for (const res of extractBundleEntries(obsBundle)) {
-      if (res.resourceType !== 'Observation') continue;
-      const metric = mapFhirObservationToMetric(res as unknown as FhirObservationResource);
-      if (!metric) continue;
-      await createEncryptedMetric(supabase, ctx.householdId, userId, ctx.dek, metric);
-      importedLabs++;
+    if (encRes.status === 'fulfilled') {
+      for (const res of extractBundleEntries(encRes.value)) {
+        if (res.resourceType !== 'Encounter' || !res.id) continue;
+        const enc = res as unknown as FhirEncounterResource;
+        if (knownFhirEncIds.has(enc.id)) {
+          skippedDuplicates++;
+          continue;
+        }
+        const draft = mapFhirEncounterToDraft(enc, portal.id);
+        await upsertEncryptedEncounter(supabase, ctx, draft);
+        knownFhirEncIds.add(enc.id);
+        importedEncounters++;
+      }
+    } else {
+      warnings.push(
+        `Encounters skipped: ${encRes.reason instanceof Error ? encRes.reason.message : String(encRes.reason)}`,
+      );
+    }
+
+    if (obsRes.status === 'fulfilled') {
+      for (const res of extractBundleEntries(obsRes.value)) {
+        if (res.resourceType !== 'Observation') continue;
+        const metric = mapFhirObservationToMetric(res as unknown as FhirObservationResource);
+        if (!metric) continue;
+        await createEncryptedMetric(supabase, ctx.householdId, userId, ctx.dek, metric);
+        importedLabs++;
+      }
+    } else {
+      const msg = obsRes.reason instanceof Error ? obsRes.reason.message : String(obsRes.reason);
+      const labHint = /403|insufficient_scope/i.test(msg)
+        ? ' — enable Observation.Search (Labs) (R4) under Incoming APIs on fhir.epic.com and re-authorize to sync lab results.'
+        : '';
+      warnings.push(`Labs skipped: ${msg}${labHint}`);
     }
   }
 
@@ -333,5 +393,5 @@ export async function syncPortalNow(
     .eq('household_id', ctx.householdId);
   if (updErr) throw new Error(updErr.message);
 
-  return { importedEncounters, importedLabs, skippedDuplicates };
+  return { importedEncounters, importedLabs, skippedDuplicates, warnings };
 }

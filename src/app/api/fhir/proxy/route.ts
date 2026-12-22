@@ -199,8 +199,13 @@ export async function POST(request: Request) {
 
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
+      const wwwAuthenticate = resp.headers.get('www-authenticate') ?? undefined;
       return NextResponse.json(
-        { error: `FHIR request failed (${resp.status})`, details: data },
+        {
+          error: `FHIR request failed (${resp.status})`,
+          details: data,
+          ...(wwwAuthenticate ? { wwwAuthenticate } : {}),
+        },
         { status: resp.status },
       );
     }

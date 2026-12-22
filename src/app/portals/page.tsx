@@ -247,7 +247,7 @@ export default function PortalsPage() {
         portal,
       );
       setNotice(
-        `Synced ${portal.organization_name}: ${res.importedEncounters} encounters, ${res.importedLabs} lab results (${res.skippedDuplicates} duplicates skipped).`,
+        `Synced ${portal.organization_name}: ${res.importedEncounters} encounters, ${res.importedLabs} lab results (${res.skippedDuplicates} duplicates skipped).${res.warnings.length > 0 ? ` Warnings: ${res.warnings.join(' | ')}` : ''}`,
       );
       await loadData();
     } catch (err) {
