@@ -830,6 +830,31 @@ export async function downloadAndDecryptDocument(
   return { bytes, mimeType };
 }
 
+export async function updateEncryptedDocumentType(
+  supabase: SupabaseClient,
+  householdId: string,
+  doc: Pick<EncryptedDocument, 'id' | 'original_filename' | 'standardized_filename'>,
+  newDocType: DocumentType,
+): Promise<{ doc_type: DocumentType; standardized_filename: string }> {
+  const dateMatch = /^(\d{4}-\d{2}-\d{2})_/.exec(doc.standardized_filename);
+  const datePrefix = dateMatch ? dateMatch[1] : new Date().toISOString().slice(0, 10);
+  const standardized_filename = buildStandardizedFilename(
+    newDocType,
+    datePrefix,
+    doc.original_filename || doc.standardized_filename,
+    doc.id,
+  );
+
+  const { error } = await supabase
+    .from('encrypted_documents')
+    .update({ doc_type: newDocType, standardized_filename })
+    .eq('id', doc.id)
+    .eq('household_id', householdId);
+
+  if (error) throw new Error(error.message);
+  return { doc_type: newDocType, standardized_filename };
+}
+
 export async function deleteEncryptedDocument(
   supabase: SupabaseClient,
   householdId: string,

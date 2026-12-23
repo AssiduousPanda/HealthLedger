@@ -44,6 +44,7 @@ import {
   listDecryptedPayments,
   listPaymentAllocations,
   markEncounterPaidStandingRule,
+  updateEncryptedDocumentType,
   uploadEncryptedDocument,
   upsertEncryptedEncounter,
   type UpsertEncounterInput,
@@ -129,6 +130,7 @@ export default function EncountersPage() {
   const attachInputRef = useRef<HTMLInputElement | null>(null);
   const [attachDocType, setAttachDocType] = useState<DocumentType>('eob');
   const [attachingDoc, setAttachingDoc] = useState(false);
+  const [updatingDocId, setUpdatingDocId] = useState<string | null>(null);
 
   const [viewerLoading, setViewerLoading] = useState(false);
   const [viewerBytes, setViewerBytes] = useState<Uint8Array<ArrayBuffer> | null>(null);
@@ -421,6 +423,21 @@ export default function EncountersPage() {
     closeDetail();
   }
 
+  async function handleChangeDocumentType(doc: EncryptedDocument, newType: DocumentType) {
+    if (!household || doc.doc_type === newType) return;
+    setUpdatingDocId(doc.id);
+    setError(null);
+    try {
+      const supabase = getSupabaseBrowserClient();
+      await updateEncryptedDocumentType(supabase, household.id, doc, newType);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update document type');
+    } finally {
+      setUpdatingDocId(null);
+    }
+  }
+
   async function handleAttachFileToEncounter(file: File | null, targetEncounter?: ClinicalEncounter) {
     const encId = targetEncounter?.id ?? form.id;
     const svcDate = targetEncounter?.service_date ?? form.service_date;
@@ -682,6 +699,7 @@ export default function EncountersPage() {
           encounters.find((e) => e.id === detailEncounter.id) ?? detailEncounter;
         const hsaStatus = deriveEncounterHsaStatus(liveEncounter);
         const linked = allDocsByEncounterId.get(liveEncounter.id) ?? [];
+        const activeDetailDoc = linked.find((d) => d.id === detailActiveDocId) ?? null;
         const linkedPayments = allocationsByEncounterId.get(liveEncounter.id) ?? [];
         const candidatePayments = payments
           .map((p) => {
@@ -1032,9 +1050,12 @@ export default function EncountersPage() {
                       Attached PDFs &amp; Receipts ({linked.length})
                     </h3>
                     <div className="flex items-center gap-2">
+                      <span className="text-[11px] text-[#475569]">New file:</span>
                       <select
                         value={attachDocType}
                         onChange={(e) => setAttachDocType(e.target.value as DocumentType)}
+                        aria-label="Document type for new upload"
+                        title="Document type for newly attached file"
                         className="rounded border border-[#E2E6EC] bg-white px-2 py-1 text-xs text-[#0F172A]"
                       >
                         {Object.entries(DOC_TYPE_LABELS).map(([k, label]) => (
@@ -1097,6 +1118,44 @@ export default function EncountersPage() {
                           </div>
                         );
                       })}
+                    </div>
+                  )}
+
+                  {activeDetailDoc && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E6EC] bg-[#F7F8F9] px-3 py-2 text-xs">
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium text-[#0F172A]">
+                          {activeDetailDoc.original_filename || activeDetailDoc.standardized_filename}
+                        </p>
+                        {activeDetailDoc.doc_type === 'payment_proof' &&
+                          linkedPayments.length === 0 && (
+                            <p className="mt-0.5 text-[11px] text-[#92400E]">
+                              Tip: Link or record an out-of-pocket payment on the left to move this
+                              visit into your HSA bank.
+                            </p>
+                          )}
+                      </div>
+                      <label className="flex items-center gap-1.5 whitespace-nowrap text-[#475569]">
+                        <span>Document type:</span>
+                        <select
+                          value={activeDetailDoc.doc_type}
+                          disabled={updatingDocId === activeDetailDoc.id}
+                          onChange={(e) =>
+                            void handleChangeDocumentType(
+                              activeDetailDoc,
+                              e.target.value as DocumentType,
+                            )
+                          }
+                          aria-label="Document type for selected file"
+                          className="rounded border border-[#E2E6EC] bg-white px-2 py-1 text-xs font-medium text-[#0F172A] disabled:opacity-50"
+                        >
+                          {Object.entries(DOC_TYPE_LABELS).map(([k, label]) => (
+                            <option key={k} value={k}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
                     </div>
                   )}
 
@@ -1373,6 +1432,54 @@ export default function EncountersPage() {
 
               <div className="grid gap-4 sm:grid-cols-3">
                 <div>
+                  <label className="block font-medium text-[#0F172A]">Deductible ($)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={form.deductible_applied ?? ''}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        deductible_applied: e.target.value === '' ? null : Number(e.target.value),
+                      }))
+                    }
+                    className="mt-1 w-full rounded-lg border border-[#E2E6EC] px-3 py-2 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#0F172A]">Coinsurance ($)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={form.coinsurance_applied ?? ''}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        coinsurance_applied: e.target.value === '' ? null : Number(e.target.value),
+                      }))
+                    }
+                    className="mt-1 w-full rounded-lg border border-[#E2E6EC] px-3 py-2 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#0F172A]">Copay ($)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={form.copay_applied ?? ''}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        copay_applied: e.target.value === '' ? null : Number(e.target.value),
+                      }))
+                    }
+                    className="mt-1 w-full rounded-lg border border-[#E2E6EC] px-3 py-2 tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-3">
+                <div>
                   <label className="block font-medium text-[#0F172A]">LMN required</label>
                   <select
                     value={form.lmn_required}
@@ -1524,9 +1631,24 @@ export default function EncountersPage() {
                               {doc.original_filename || doc.standardized_filename}
                               {doc.payment_id && !doc.encounter_id ? ' (Receipt)' : ''}
                             </p>
-                            <p className="text-[11px] text-[#475569]">
-                              {DOC_TYPE_LABELS[doc.doc_type]} · {formatDate(doc.created_at)}
-                            </p>
+                            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[#475569]">
+                              <select
+                                value={doc.doc_type}
+                                disabled={updatingDocId === doc.id}
+                                onChange={(e) =>
+                                  void handleChangeDocumentType(doc, e.target.value as DocumentType)
+                                }
+                                aria-label={`Document type for ${doc.original_filename || doc.standardized_filename}`}
+                                className="rounded border border-[#E2E6EC] bg-white px-2 py-0.5 text-[11px] text-[#0F172A] disabled:opacity-50"
+                              >
+                                {Object.entries(DOC_TYPE_LABELS).map(([k, label]) => (
+                                  <option key={k} value={k}>
+                                    {label}
+                                  </option>
+                                ))}
+                              </select>
+                              <span>{formatDate(doc.created_at)}</span>
+                            </div>
                           </div>
                           <div className="flex items-center gap-2">
                             <button

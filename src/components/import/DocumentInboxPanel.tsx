@@ -24,12 +24,14 @@ import {
   parseMultiClaimDocument,
   parsePaymentReceiptText,
   parsePremiumStatementText,
+  parseProviderLedgerText,
   parseProviderStatementText,
   type DeterministicEobResult,
   type MultiClaimControlTotals,
   type ParsedClaimEntry,
   type ParsedHsaSaveItSummary,
   type ParsedPaymentReceipt,
+  type ParsedProviderLedger,
 } from '@/lib/ai/eobParser';
 import { validateEobArithmetic } from '@/lib/ai/eobValidation';
 import { extractDocumentWithOllama, type ExtractedEncounterDraft } from '@/lib/ai/ollama';
@@ -130,6 +132,17 @@ interface PaymentReceiptDraft {
   notes: string;
   allocations: ParsedPaymentReceipt['allocations'];
   targetOverrides: Record<number, string>;
+}
+
+interface ProviderLedgerQueueDraft {
+  provider: string;
+  patientName: string;
+  diagnosisCodes: string;
+  category: EncounterCategory;
+  paidWithHsa: boolean;
+  controlTotals?: ParsedProviderLedger['controlTotals'];
+  visits: Array<ParsedProviderLedger['visits'][number] & { included: boolean }>;
+  notesSummary: string;
 }
 
 function toPoolEncounter(
@@ -257,6 +270,7 @@ export function DocumentInboxPanel({
   const [draftsById, setDraftsById] = useState<Record<string, EncounterDraft>>({});
   const [multiClaimsById, setMultiClaimsById] = useState<Record<string, MultiClaimQueueDraft>>({});
   const [receiptsById, setReceiptsById] = useState<Record<string, PaymentReceiptDraft>>({});
+  const [ledgersById, setLedgersById] = useState<Record<string, ProviderLedgerQueueDraft>>({});
   const [scanStates, setScanStates] = useState<Record<string, ItemScanState>>({});
   const [autoCommitClean, setAutoCommitClean] = useState(true);
   const [batchRunning, setBatchRunning] = useState(false);
@@ -325,6 +339,7 @@ export function DocumentInboxPanel({
 
   const selectedMultiClaim = selectedItem ? multiClaimsById[selectedItem.id] ?? null : null;
   const selectedReceipt = selectedItem ? receiptsById[selectedItem.id] ?? null : null;
+  const selectedLedger = selectedItem ? ledgersById[selectedItem.id] ?? null : null;
 
   function clearItemDraftState(itemId: string) {
     setDraftsById((prev) => {
@@ -338,6 +353,11 @@ export function DocumentInboxPanel({
       return next;
     });
     setReceiptsById((prev) => {
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
+    setLedgersById((prev) => {
       const next = { ...prev };
       delete next[itemId];
       return next;
@@ -385,10 +405,11 @@ export function DocumentInboxPanel({
 
   interface ScanOutcome {
     ok: boolean;
-    kind?: 'single' | 'multi' | 'receipt';
+    kind?: 'single' | 'multi' | 'receipt' | 'ledger';
     singleDraft?: EncounterDraft;
     multiDraft?: MultiClaimQueueDraft;
     receiptDraft?: PaymentReceiptDraft;
+    ledgerDraft?: ProviderLedgerQueueDraft;
     error?: string;
   }
 
@@ -999,6 +1020,329 @@ export function DocumentInboxPanel({
     return { matchedCount, inferredCount, upgradedAutoCopayCount };
   }
 
+  async function commitProviderLedgerItem(
+    item: DecryptedInboxItem,
+    ledgerToSave: ProviderLedgerQueueDraft,
+    encountersPool: ClinicalEncounter[],
+    paymentsPool: PaymentTransaction[],
+    allocationsPool: PaymentAllocationRow[],
+  ): Promise<{
+    matchedVisits: number;
+    createdVisits: number;
+    createdPayments: number;
+    skippedAlreadyPaid: number;
+  }> {
+    if (!household || !dek || !hmacKey) {
+      throw new Error('Vault locked');
+    }
+    const includedVisits = ledgerToSave.visits.filter((v) => v.included);
+    if (includedVisits.length === 0) {
+      throw new Error('Select at least one ledger visit to reconcile.');
+    }
+
+    const supabase = getSupabaseBrowserClient();
+    const ctx = { householdId: household.id, dek, hmacKey };
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+
+    let matchedVisits = 0;
+    let createdVisits = 0;
+    let createdPayments = 0;
+    let skippedAlreadyPaid = 0;
+
+    const paymentsByDate = new Map<
+      string,
+      Array<{ encounterId: string; amount: number; serviceDate: string }>
+    >();
+    const alreadyPaidEncountersMissingProof: ClinicalEncounter[] = [];
+
+    for (const visit of includedVisits) {
+      const allowedCandidate =
+        visit.billed !== null && visit.adjustment !== null
+          ? round2(visit.billed - visit.adjustment)
+          : null;
+      const matchAmount = visit.patientPaid > 0 ? visit.patientPaid : allowedCandidate;
+      const matched = findMatchingEncounter(encountersPool, {
+        serviceDate: visit.serviceDate,
+        provider: ledgerToSave.provider,
+        amount: matchAmount,
+      });
+
+      let targetEncounter: ClinicalEncounter;
+
+      if (matched) {
+        matchedVisits += 1;
+        targetEncounter = matched.encounter;
+
+        // Only backfill missing diagnosis_codes without overwriting EOB financials or line items
+        if (!targetEncounter.diagnosis_codes && ledgerToSave.diagnosisCodes) {
+          await upsertEncryptedEncounter(supabase, ctx, {
+            id: targetEncounter.id,
+            plan_year: targetEncounter.plan_year,
+            service_date: targetEncounter.service_date,
+            patient_name: targetEncounter.patient_name,
+            relationship: targetEncounter.relationship,
+            provider: targetEncounter.provider,
+            provider_address: targetEncounter.provider_address,
+            category: targetEncounter.category,
+            is_preventive: targetEncounter.is_preventive,
+            cpt_codes: targetEncounter.cpt_codes,
+            diagnosis_codes: ledgerToSave.diagnosisCodes,
+            service_description: targetEncounter.service_description,
+            visit_summary: targetEncounter.visit_summary,
+            claim_id: targetEncounter.claim_id,
+            billed_amount: targetEncounter.billed_amount,
+            allowed_amount: targetEncounter.allowed_amount,
+            insurance_paid: targetEncounter.insurance_paid,
+            deductible_applied: targetEncounter.deductible_applied,
+            coinsurance_applied: targetEncounter.coinsurance_applied,
+            copay_applied: targetEncounter.copay_applied,
+            patient_responsibility: targetEncounter.patient_responsibility,
+            hsa_eligible: targetEncounter.hsa_eligible,
+            reimbursed_elsewhere: targetEncounter.reimbursed_elsewhere,
+            other_reimbursement_source: targetEncounter.other_reimbursement_source,
+            taken_as_itemized_deduction: targetEncounter.taken_as_itemized_deduction,
+            lmn_required: targetEncounter.lmn_required,
+            manual_status_override: targetEncounter.manual_status_override,
+            is_historical_backfill: targetEncounter.is_historical_backfill,
+            include_in_plan_simulator: targetEncounter.include_in_plan_simulator,
+          });
+          targetEncounter = {
+            ...targetEncounter,
+            diagnosis_codes: ledgerToSave.diagnosisCodes,
+          };
+          const eIdx = encountersPool.findIndex((e) => e.id === targetEncounter.id);
+          if (eIdx >= 0) encountersPool[eIdx] = targetEncounter;
+        }
+
+        const existingAllocSum = round2(
+          allocationsPool
+            .filter((a) => a.encounter_id === targetEncounter.id)
+            .reduce((s, a) => s + a.allocated_amount, 0),
+        );
+        const existingNetPaid = Math.max(existingAllocSum, targetEncounter.substantiation.net_paid);
+        if (visit.patientPaid > 0 && existingNetPaid >= visit.patientPaid - 0.02) {
+          skippedAlreadyPaid += 1;
+          if (!targetEncounter.substantiation.has_payment_proof) {
+            alreadyPaidEncountersMissingProof.push(targetEncounter);
+          }
+          continue;
+        }
+      } else {
+        createdVisits += 1;
+        const patientResp = round2(visit.patientPaid + (visit.patientBalance ?? 0));
+        const newInput: UpsertEncounterInput = {
+          plan_year: Number(visit.serviceDate.slice(0, 4)) || new Date().getFullYear(),
+          service_date: visit.serviceDate,
+          patient_name: ledgerToSave.patientName || '',
+          relationship: 'self',
+          provider: ledgerToSave.provider || 'Medical Provider',
+          category: ledgerToSave.category,
+          is_preventive: false,
+          diagnosis_codes: ledgerToSave.diagnosisCodes || '',
+          service_description: visit.description || 'Provider ledger visit',
+          visit_summary: `Imported from provider payment ledger (${ledgerToSave.provider}): Billed $${(visit.billed ?? 0).toFixed(2)}, Adj $${(visit.adjustment ?? 0).toFixed(2)}, Patient paid $${visit.patientPaid.toFixed(2)}.`,
+          billed_amount: visit.billed,
+          allowed_amount: allowedCandidate,
+          insurance_paid: visit.insurancePaid,
+          patient_responsibility: patientResp,
+          hsa_eligible: ledgerToSave.category !== 'premium',
+          taken_as_itemized_deduction: false,
+          lmn_required: 'no',
+        };
+        const newEncId = await upsertEncryptedEncounter(supabase, ctx, newInput);
+        targetEncounter = toPoolEncounter(household.id, newEncId, newInput, {
+          docTypes: [],
+          netPaid: 0,
+        });
+        encountersPool.push(targetEncounter);
+      }
+
+      const visitPayments =
+        visit.payments.length > 0
+          ? visit.payments
+          : visit.patientPaid > 0
+            ? [{ paymentDate: visit.serviceDate, amount: visit.patientPaid }]
+            : [];
+
+      for (const p of visitPayments) {
+        if (p.amount <= 0) continue;
+        const group = paymentsByDate.get(p.paymentDate) ?? [];
+        group.push({
+          encounterId: targetEncounter.id,
+          amount: round2(p.amount),
+          serviceDate: visit.serviceDate,
+        });
+        paymentsByDate.set(p.paymentDate, group);
+      }
+    }
+
+    const fileForVault = new File(
+      [item.fileBytes],
+      item.metadata.originalFilename || 'provider-ledger.pdf',
+      { type: item.mime_type },
+    );
+
+    const paymentEntries = Array.from(paymentsByDate.entries()).sort(([a], [b]) =>
+      a.localeCompare(b),
+    );
+    for (const [paymentDate, entries] of paymentEntries) {
+      const groupTotal = round2(entries.reduce((s, e) => s + e.amount, 0));
+      if (groupTotal <= 0) continue;
+
+      // Merge duplicate encounter IDs within the same payment date
+      const mergedByEnc = new Map<string, { encounterId: string; amount: number; serviceDate: string }>();
+      for (const e of entries) {
+        const prev = mergedByEnc.get(e.encounterId);
+        if (prev) {
+          prev.amount = round2(prev.amount + e.amount);
+        } else {
+          mergedByEnc.set(e.encounterId, { ...e });
+        }
+      }
+      const mergedEntries = Array.from(mergedByEnc.values());
+
+      // Upgrade any provisional AUTO-COPAY placeholder on targeted encounters
+      let inPlaceUpgradePaymentId: string | undefined;
+      if (mergedEntries.length === 1) {
+        const auto = findAutoCopayPaymentToUpgrade(
+          mergedEntries[0].encounterId,
+          paymentsPool,
+          allocationsPool,
+        );
+        if (auto) {
+          inPlaceUpgradePaymentId = auto.payment.id;
+          await deletePaymentAllocation(supabase, household.id, auto.allocation.id);
+          const allocIdx = allocationsPool.findIndex((a) => a.id === auto.allocation.id);
+          if (allocIdx >= 0) allocationsPool.splice(allocIdx, 1);
+        }
+      } else {
+        for (const e of mergedEntries) {
+          const auto = findAutoCopayPaymentToUpgrade(e.encounterId, paymentsPool, allocationsPool);
+          if (auto) {
+            await deletePayment(supabase, household.id, auto.payment.id);
+            const pIdx = paymentsPool.findIndex((p) => p.id === auto.payment.id);
+            if (pIdx >= 0) paymentsPool.splice(pIdx, 1);
+            const aIdx = allocationsPool.findIndex((a) => a.id === auto.allocation.id);
+            if (aIdx >= 0) allocationsPool.splice(aIdx, 1);
+          }
+        }
+      }
+
+      const paymentId = await upsertEncryptedPayment(supabase, ctx, {
+        id: inPlaceUpgradePaymentId,
+        payment_date: paymentDate,
+        payee: ledgerToSave.provider || 'Medical Provider',
+        total_paid: groupTotal,
+        payment_method: ledgerToSave.paidWithHsa
+          ? 'HSA (Provider Payment Ledger)'
+          : 'Out-of-pocket (Provider Payment Ledger)',
+        paid_directly_with_hsa: ledgerToSave.paidWithHsa,
+        receipt_serial: `LEDGER:${paymentDate}:${groupTotal.toFixed(2)}`,
+        payment_status: 'paid',
+        import_source: 'inbox_ai',
+        notes: [
+          `From provider payment ledger (${item.metadata.originalFilename || 'ledger.pdf'})`,
+          ...mergedEntries.map((e) => `- Service ${e.serviceDate}: $${e.amount.toFixed(2)}`),
+        ].join('\n'),
+      });
+      createdPayments += 1;
+
+      await uploadEncryptedDocument(supabase, ctx, {
+        file: fileForVault,
+        doc_type: 'payment_proof',
+        date_prefix: paymentDate,
+        payment_id: paymentId,
+      });
+
+      paymentsPool.push({
+        id: paymentId,
+        household_id: household.id,
+        payment_date: paymentDate,
+        payee: ledgerToSave.provider || 'Medical Provider',
+        total_paid: groupTotal,
+        payment_method: ledgerToSave.paidWithHsa
+          ? 'HSA (Provider Payment Ledger)'
+          : 'Out-of-pocket (Provider Payment Ledger)',
+        paid_directly_with_hsa: ledgerToSave.paidWithHsa,
+        receipt_serial: `LEDGER:${paymentDate}:${groupTotal.toFixed(2)}`,
+        payment_status: 'paid',
+        refund_of_payment_id: null,
+        import_source: 'inbox_ai',
+        legacy_row_reference: null,
+        notes: '',
+        created_at: new Date().toISOString(),
+      });
+
+      for (const e of mergedEntries) {
+        await createPaymentAllocation(supabase, household.id, {
+          payment_id: paymentId,
+          encounter_id: e.encounterId,
+          allocation_type: 'payment',
+          allocated_amount: e.amount,
+        });
+        allocationsPool.push({
+          id: crypto.randomUUID(),
+          household_id: household.id,
+          payment_id: paymentId,
+          encounter_id: e.encounterId,
+          allocation_type: 'payment',
+          allocated_amount: e.amount,
+          created_at: new Date().toISOString(),
+        });
+
+        const poolIdx = encountersPool.findIndex((enc) => enc.id === e.encounterId);
+        if (poolIdx >= 0) {
+          const cur = encountersPool[poolIdx];
+          const nextNetPaid = round2(
+            allocationsPool
+              .filter((a) => a.encounter_id === cur.id)
+              .reduce((s, a) => s + a.allocated_amount, 0),
+          );
+          const docs: DocumentType[] = ['payment_proof'];
+          if (cur.substantiation.has_eob) docs.push('eob');
+          if (cur.substantiation.has_itemized_receipt) docs.push('itemized_receipt');
+          if (cur.substantiation.has_lmn) docs.push('lmn');
+          const nextSub = computeSubstantiationSummary({
+            allowedAmount: cur.allowed_amount,
+            patientResponsibility: cur.patient_responsibility,
+            hsaEligible: cur.hsa_eligible,
+            reimbursedElsewhere: cur.reimbursed_elsewhere,
+            takenAsItemizedDeduction: cur.taken_as_itemized_deduction,
+            lmnRequired: cur.lmn_required,
+            manualStatusOverride: cur.manual_status_override,
+            netPaid: Math.max(nextNetPaid, cur.substantiation.net_paid),
+            paidWithHsaAmount:
+              cur.substantiation.paid_with_hsa_amount +
+              (ledgerToSave.paidWithHsa ? e.amount : 0),
+            hsaReimbursedAmount: cur.substantiation.hsa_reimbursed_amount,
+            docTypes: docs,
+            isHistoricalBackfill: cur.is_historical_backfill,
+          });
+          encountersPool[poolIdx] = {
+            ...cur,
+            substantiation: {
+              ...cur.substantiation,
+              ...nextSub,
+            },
+          };
+        }
+      }
+    }
+
+    for (const enc of alreadyPaidEncountersMissingProof) {
+      await uploadEncryptedDocument(supabase, ctx, {
+        file: fileForVault,
+        doc_type: 'payment_proof',
+        date_prefix: enc.service_date,
+        encounter_id: enc.id,
+      });
+    }
+
+    await finalizePendingInboxItem(supabase, household.id, item, 'processed');
+    clearItemDraftState(item.id);
+    return { matchedVisits, createdVisits, createdPayments, skippedAlreadyPaid };
+  }
+
   async function scanSingleItem(item: DecryptedInboxItem): Promise<ScanOutcome> {
     const settings = loadLocalAiSettings();
     const aiEnabled = !loadLocalAiOptOut();
@@ -1022,6 +1366,7 @@ export function DocumentInboxPanel({
       const fileName = item.metadata.originalFilename || '';
       let routedReceipt: PaymentReceiptDraft | null = null;
       let routedMulti: MultiClaimQueueDraft | null = null;
+      let routedLedger: ProviderLedgerQueueDraft | null = null;
       let routedSpecialSingle: EncounterDraft | null = null;
 
       const tryRouteSpecialIntents = (rawText: string): boolean => {
@@ -1157,6 +1502,48 @@ export function DocumentInboxPanel({
           }
         }
 
+        // 3b. Provider Account / Payment Ledger (multi-visit summary with nested payment postings)
+        if (intent === 'provider_ledger') {
+          const ledger = parseProviderLedgerText(rawText, fileName);
+          if (ledger.isProviderLedger && ledger.visits.length > 0) {
+            const nextLedger: ProviderLedgerQueueDraft = {
+              provider: ledger.provider ?? 'Medical Provider',
+              patientName: ledger.patientName ?? '',
+              diagnosisCodes: ledger.diagnosisCodes ?? '',
+              category: ledger.category ?? 'other',
+              paidWithHsa: false,
+              controlTotals: ledger.controlTotals,
+              visits: ledger.visits.map((v) => ({ ...v, included: true })),
+              notesSummary: ledger.notesSummary,
+            };
+            routedLedger = nextLedger;
+            setLedgersById((prev) => ({
+              ...prev,
+              [item.id]: nextLedger,
+            }));
+            setMultiClaimsById((prev) => {
+              const next = { ...prev };
+              delete next[item.id];
+              return next;
+            });
+            setReceiptsById((prev) => {
+              const next = { ...prev };
+              delete next[item.id];
+              return next;
+            });
+            setItemStatus({
+              status: 'scanned',
+              detail: `Detected provider payment ledger (${ledger.visits.length} visits${
+                ledger.controlTotals?.patientPaid !== null &&
+                ledger.controlTotals?.patientPaid !== undefined
+                  ? `, $${ledger.controlTotals.patientPaid.toFixed(2)} patient paid`
+                  : ''
+              }${ledger.controlTotals?.reconcilesWithVisits ? ' · totals verified' : ' · review totals'}).`,
+            });
+            return true;
+          }
+        }
+
         // 4. Provider Statement / Itemized Hospital or Multi-Patient Dental Bill
         if (intent === 'provider_statement') {
           const stmt = parseProviderStatementText(rawText, { fileName });
@@ -1260,6 +1647,7 @@ export function DocumentInboxPanel({
         if (!pdf.isLikelyScanned) {
           if (tryRouteSpecialIntents(pdf.text)) {
             if (routedReceipt) return { ok: true, kind: 'receipt', receiptDraft: routedReceipt };
+            if (routedLedger) return { ok: true, kind: 'ledger', ledgerDraft: routedLedger };
             if (routedMulti) return { ok: true, kind: 'multi', multiDraft: routedMulti };
             if (routedSpecialSingle) {
               return { ok: true, kind: 'single', singleDraft: routedSpecialSingle };
@@ -1320,6 +1708,7 @@ export function DocumentInboxPanel({
 
           if (ocrText.trim().length > 0 && tryRouteSpecialIntents(ocrText)) {
             if (routedReceipt) return { ok: true, kind: 'receipt', receiptDraft: routedReceipt };
+            if (routedLedger) return { ok: true, kind: 'ledger', ledgerDraft: routedLedger };
             if (routedMulti) return { ok: true, kind: 'multi', multiDraft: routedMulti };
             if (routedSpecialSingle) {
               return { ok: true, kind: 'single', singleDraft: routedSpecialSingle };
@@ -1377,6 +1766,7 @@ export function DocumentInboxPanel({
         const text = new TextDecoder().decode(item.fileBytes);
         if (tryRouteSpecialIntents(text)) {
           if (routedReceipt) return { ok: true, kind: 'receipt', receiptDraft: routedReceipt };
+          if (routedLedger) return { ok: true, kind: 'ledger', ledgerDraft: routedLedger };
           if (routedMulti) return { ok: true, kind: 'multi', multiDraft: routedMulti };
           if (routedSpecialSingle) {
             return { ok: true, kind: 'single', singleDraft: routedSpecialSingle };
@@ -1420,6 +1810,7 @@ export function DocumentInboxPanel({
 
         if (ocrText.trim().length > 0 && tryRouteSpecialIntents(ocrText)) {
           if (routedReceipt) return { ok: true, kind: 'receipt', receiptDraft: routedReceipt };
+          if (routedLedger) return { ok: true, kind: 'ledger', ledgerDraft: routedLedger };
           if (routedMulti) return { ok: true, kind: 'multi', multiDraft: routedMulti };
           if (routedSpecialSingle) {
             return { ok: true, kind: 'single', singleDraft: routedSpecialSingle };
@@ -1512,6 +1903,11 @@ export function DocumentInboxPanel({
         delete next[item.id];
         return next;
       });
+      setLedgersById((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
 
       setItemStatus({ status: 'scanned', detail: sourceDetail });
       return { ok: true, kind: 'single', singleDraft };
@@ -1564,6 +1960,17 @@ export function DocumentInboxPanel({
         let evalResult = { clean: false, issues: ['Unknown document format'] };
         if (outcome.kind === 'receipt' && outcome.receiptDraft) {
           evalResult = evaluatePaymentReceiptForAutoCommit(outcome.receiptDraft);
+        } else if (outcome.kind === 'ledger' && outcome.ledgerDraft) {
+          const totalsOk = Boolean(outcome.ledgerDraft.controlTotals?.reconcilesWithVisits);
+          evalResult =
+            outcome.ledgerDraft.visits.length > 0 && totalsOk
+              ? { clean: true, issues: [] }
+              : {
+                  clean: false,
+                  issues: [
+                    'Provider ledger totals could not be automatically verified — review before saving.',
+                  ],
+                };
         } else if (outcome.kind === 'multi' && outcome.multiDraft) {
           evalResult = evaluateMultiClaimForAutoCommit(outcome.multiDraft.claims);
         } else if (outcome.kind === 'single' && outcome.singleDraft) {
@@ -1598,6 +2005,14 @@ export function DocumentInboxPanel({
             await commitPaymentReceiptItem(
               item,
               outcome.receiptDraft,
+              liveEncounters,
+              livePayments,
+              liveAllocations,
+            );
+          } else if (outcome.kind === 'ledger' && outcome.ledgerDraft) {
+            await commitProviderLedgerItem(
+              item,
+              outcome.ledgerDraft,
               liveEncounters,
               livePayments,
               liveAllocations,
@@ -1775,6 +2190,34 @@ export function DocumentInboxPanel({
       await loadInbox();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save payment receipt');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleSaveProviderLedger(e: React.FormEvent) {
+    e.preventDefault();
+    if (!household || !dek || !hmacKey || !selectedItem || !selectedLedger) return;
+    setSaving(true);
+    setError(null);
+    setNotice(null);
+
+    try {
+      const pool = [...existingEncounters];
+      const payPool = [...existingPayments];
+      const allocPool = [...existingAllocations];
+      const { matchedVisits, createdVisits, createdPayments, skippedAlreadyPaid } =
+        await commitProviderLedgerItem(selectedItem, selectedLedger, pool, payPool, allocPool);
+      setNotice(
+        `Reconciled provider ledger (${matchedVisits} matched, ${createdVisits} created, ${createdPayments} payment${createdPayments === 1 ? '' : 's'} saved${
+          skippedAlreadyPaid > 0
+            ? `, ${skippedAlreadyPaid} already-paid visit${skippedAlreadyPaid === 1 ? '' : 's'} skipped to avoid duplicates`
+            : ''
+        }) and archived payment proof.`,
+      );
+      await loadInbox();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save provider payment ledger');
     } finally {
       setSaving(false);
     }
@@ -2468,6 +2911,269 @@ export function DocumentInboxPanel({
                       className="hl-transition rounded-lg bg-[#0F5132] px-5 py-2.5 font-medium text-white hover:bg-[#0B3D26] disabled:opacity-50"
                     >
                       {saving ? 'Encrypting & saving payment...' : 'Save payment & archive proof'}
+                    </button>
+                  </div>
+                </form>
+              ) : selectedLedger ? (
+                <form
+                  onSubmit={handleSaveProviderLedger}
+                  className="rounded-xl border border-[#E2E6EC] bg-white p-6 space-y-4 text-sm"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E6EC] pb-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-semibold text-[#0F172A]">
+                          Provider Payment Ledger Detected ({selectedLedger.visits.length} visits)
+                        </h3>
+                        {selectedLedger.controlTotals?.reconcilesWithVisits ? (
+                          <span className="rounded-full bg-[#D1FAE5] px-2 py-0.5 text-[10px] font-semibold text-[#065F46]">
+                            Totals verified
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-[#FEF3C7] px-2 py-0.5 text-[10px] font-semibold text-[#92400E]">
+                            Totals mismatch — review
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-[#475569]">
+                        Matches existing visits without overwriting EOB line items, skips duplicate
+                        payments for already-paid visits, and attaches this ledger as{' '}
+                        <code>payment_proof</code>.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLedgersById((prev) => {
+                          const next = { ...prev };
+                          delete next[selectedItem.id];
+                          return next;
+                        })
+                      }
+                      className="text-xs font-medium text-[#475569] underline hover:text-[#0F172A]"
+                    >
+                      Treat as single encounter instead
+                    </button>
+                  </div>
+
+                  <div className="grid gap-4 sm:grid-cols-3">
+                    <div>
+                      <label className="block font-medium">Provider</label>
+                      <input
+                        type="text"
+                        required
+                        value={selectedLedger.provider}
+                        onChange={(e) =>
+                          setLedgersById((prev) => ({
+                            ...prev,
+                            [selectedItem.id]: {
+                              ...selectedLedger,
+                              provider: e.target.value,
+                            },
+                          }))
+                        }
+                        className="mt-1 w-full rounded-lg border border-[#E2E6EC] px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium">Patient</label>
+                      <input
+                        type="text"
+                        value={selectedLedger.patientName}
+                        onChange={(e) =>
+                          setLedgersById((prev) => ({
+                            ...prev,
+                            [selectedItem.id]: {
+                              ...selectedLedger,
+                              patientName: e.target.value,
+                            },
+                          }))
+                        }
+                        className="mt-1 w-full rounded-lg border border-[#E2E6EC] px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium">Diagnosis (ICD)</label>
+                      <input
+                        type="text"
+                        value={selectedLedger.diagnosisCodes}
+                        onChange={(e) =>
+                          setLedgersById((prev) => ({
+                            ...prev,
+                            [selectedItem.id]: {
+                              ...selectedLedger,
+                              diagnosisCodes: e.target.value,
+                            },
+                          }))
+                        }
+                        className="mt-1 w-full rounded-lg border border-[#E2E6EC] px-3 py-2 font-mono text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-[#0F172A]">
+                    <input
+                      type="checkbox"
+                      checked={selectedLedger.paidWithHsa}
+                      onChange={(e) =>
+                        setLedgersById((prev) => ({
+                          ...prev,
+                          [selectedItem.id]: {
+                            ...selectedLedger,
+                            paidWithHsa: e.target.checked,
+                          },
+                        }))
+                      }
+                      className="rounded border-[#CBD5E1]"
+                    />
+                    Paid directly from HSA / FSA account
+                  </label>
+
+                  <div className="max-h-[420px] overflow-auto rounded-lg border border-[#E2E6EC]">
+                    <table className="w-full text-left text-xs">
+                      <thead className="sticky top-0 border-b border-[#E2E6EC] bg-[#F7F8F9] text-[#475569]">
+                        <tr>
+                          <th className="w-8 px-3 py-2">Use</th>
+                          <th className="px-3 py-2">Service Date</th>
+                          <th className="px-3 py-2">Match Status</th>
+                          <th className="px-3 py-2 text-right">Billed / Adj</th>
+                          <th className="px-3 py-2 text-right">Patient Paid</th>
+                          <th className="px-3 py-2">Payment Date(s)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E2E6EC]">
+                        {selectedLedger.visits.map((visit, idx) => {
+                          const allowedCandidate =
+                            visit.billed !== null && visit.adjustment !== null
+                              ? Math.round((visit.billed - visit.adjustment) * 100) / 100
+                              : null;
+                          const matched = findMatchingEncounter(existingEncounters, {
+                            serviceDate: visit.serviceDate,
+                            provider: selectedLedger.provider,
+                            amount: visit.patientPaid > 0 ? visit.patientPaid : allowedCandidate,
+                          });
+                          const existingPaid = matched
+                            ? Math.max(
+                                matched.encounter.substantiation.net_paid,
+                                existingAllocations
+                                  .filter((a) => a.encounter_id === matched.encounter.id)
+                                  .reduce((s, a) => s + a.allocated_amount, 0),
+                              )
+                            : 0;
+                          const isAlreadyPaid =
+                            Boolean(matched) &&
+                            visit.patientPaid > 0 &&
+                            existingPaid >= visit.patientPaid - 0.02;
+
+                          return (
+                            <tr
+                              key={`${visit.serviceDate}-${idx}`}
+                              className={isAlreadyPaid ? 'bg-[#F0FDF4]/60' : ''}
+                            >
+                              <td className="px-3 py-2">
+                                <input
+                                  type="checkbox"
+                                  checked={visit.included}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setLedgersById((prev) => ({
+                                      ...prev,
+                                      [selectedItem.id]: {
+                                        ...selectedLedger,
+                                        visits: selectedLedger.visits.map((v, vi) =>
+                                          vi === idx ? { ...v, included: checked } : v,
+                                        ),
+                                      },
+                                    }));
+                                  }}
+                                />
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 font-mono">
+                                {visit.serviceDate}
+                              </td>
+                              <td className="px-3 py-2">
+                                {matched ? (
+                                  <div className="space-y-0.5">
+                                    <span className="font-medium text-[#0F172A]">
+                                      Matched: {matched.encounter.provider}
+                                    </span>
+                                    {isAlreadyPaid && (
+                                      <div>
+                                        <span className="inline-block rounded bg-[#D1FAE5] px-1.5 py-0.5 text-[10px] font-semibold text-[#065F46]">
+                                          Already paid — will skip duplicate payment
+                                        </span>
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-[#475569]">Will create new visit</span>
+                                )}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-[#475569]">
+                                {visit.billed !== null ? `$${visit.billed.toFixed(2)}` : '—'} /{' '}
+                                {visit.adjustment !== null ? `$${visit.adjustment.toFixed(2)}` : '—'}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 text-right font-mono font-semibold text-[#0F172A]">
+                                ${visit.patientPaid.toFixed(2)}
+                              </td>
+                              <td className="px-3 py-2 font-mono text-[11px] text-[#475569]">
+                                {visit.payments.length > 0
+                                  ? visit.payments
+                                      .map((p) => `${p.paymentDate} ($${p.amount.toFixed(2)})`)
+                                      .join(', ')
+                                  : '—'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {selectedLedger.controlTotals && (
+                    <p className="text-xs text-[#475569] tabular-nums">
+                      Control totals — Billed:{' '}
+                      <strong>
+                        {selectedLedger.controlTotals.billed !== null
+                          ? `$${selectedLedger.controlTotals.billed.toFixed(2)}`
+                          : '—'}
+                      </strong>{' '}
+                      · Adjustments:{' '}
+                      <strong>
+                        {selectedLedger.controlTotals.adjustment !== null
+                          ? `$${selectedLedger.controlTotals.adjustment.toFixed(2)}`
+                          : '—'}
+                      </strong>{' '}
+                      · Patient paid:{' '}
+                      <strong>
+                        {selectedLedger.controlTotals.patientPaid !== null
+                          ? `$${selectedLedger.controlTotals.patientPaid.toFixed(2)}`
+                          : '—'}
+                      </strong>{' '}
+                      · Balance:{' '}
+                      <strong>
+                        {selectedLedger.controlTotals.patientBalance !== null
+                          ? `$${selectedLedger.controlTotals.patientBalance.toFixed(2)}`
+                          : '—'}
+                      </strong>
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E2E6EC] pt-4">
+                    <span className="text-xs text-[#475569]">
+                      {selectedLedger.visits.filter((v) => v.included).length} of{' '}
+                      {selectedLedger.visits.length} visits selected
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={
+                        saving || selectedLedger.visits.filter((v) => v.included).length === 0
+                      }
+                      className="hl-transition rounded-lg bg-[#0F5132] px-5 py-2.5 font-medium text-white hover:bg-[#0B3D26] disabled:opacity-50"
+                    >
+                      {saving
+                        ? 'Reconciling ledger & archiving proof...'
+                        : 'Save ledger payments & proof'}
                     </button>
                   </div>
                 </form>

@@ -153,6 +153,47 @@ export interface ParsedHsaSaveItSummary {
   hasZeroWithdrawals: boolean;
 }
 
+export interface ProviderLedgerPaymentEntry {
+  paymentDate: string;
+  payerName?: string;
+  amount: number;
+}
+
+export interface ProviderLedgerVisitEntry {
+  serviceDate: string;
+  description: string;
+  billed: number | null;
+  insurancePaid: number | null;
+  patientPaid: number;
+  adjustment: number | null;
+  patientBalance: number | null;
+  payments: ProviderLedgerPaymentEntry[];
+}
+
+export interface ProviderLedgerControlTotals {
+  billed: number | null;
+  insurancePaid: number | null;
+  patientPaid: number | null;
+  adjustment: number | null;
+  patientBalance: number | null;
+  reconcilesWithVisits: boolean;
+}
+
+export interface ParsedProviderLedger {
+  isProviderLedger: boolean;
+  provider?: string;
+  clinic?: string;
+  caregiver?: string;
+  patientName?: string;
+  caseName?: string;
+  diagnosisCodes?: string;
+  primaryPayer?: string;
+  category?: EncounterCategory;
+  visits: ProviderLedgerVisitEntry[];
+  controlTotals?: ProviderLedgerControlTotals;
+  notesSummary: string;
+}
+
 function parseMoneyStr(raw: string | undefined): number | null {
   if (!raw) return null;
   const cleaned = raw.replace(/[$,\s]/g, '');
@@ -2869,5 +2910,330 @@ export function parseHsaSaveItSummaryText(rawText: string): ParsedHsaSaveItSumma
     hsaBalance,
     claimIds,
     hasZeroWithdrawals,
+  };
+}
+
+// ============================================================
+// Stage 3 — Provider Account / Payment Ledger Parser
+// ============================================================
+
+function normalizeLastFirstName(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim().replace(/\s+/g, ' ');
+  if (!trimmed) return undefined;
+  const lastFirst = /^([A-Za-z][A-Za-z'-]{1,35}),\s+([A-Za-z][A-Za-z .'-]{1,35})$/.exec(trimmed);
+  if (lastFirst) {
+    const rightTokens = lastFirst[2].trim().split(/\s+/);
+    const hasCredential = rightTokens.some((tok) =>
+      /^(?:md|do|pt|dpt|np|pa|pac|pa-c|rn|dds|dmd|od|dc|llc|pllc|inc|pc|ps|jr|sr|ii|iii)$/i.test(
+        tok.replace(/[.,]/g, ''),
+      ),
+    );
+    if (!hasCredential) {
+      return `${lastFirst[2].trim()} ${lastFirst[1].trim()}`;
+    }
+  }
+  return trimmed;
+}
+
+function isLedgerPayerOrAdjustmentLabel(
+  label: string,
+  primaryPayer?: string,
+): boolean {
+  const lower = label.trim().toLowerCase();
+  if (!lower) return false;
+  if (
+    /\b(?:premera|regence|blue\s*cross|blueshield|aetna|cigna|united\s*health|uhc|kaiser|molina|ambetter|lifewise|medicare|medicaid|insurance|adjustment|write[\s-]*off|contractual|discount)\b/i.test(
+      lower,
+    )
+  ) {
+    return true;
+  }
+  if (primaryPayer) {
+    const payerLower = primaryPayer.trim().toLowerCase();
+    if (payerLower && (lower.includes(payerLower) || payerLower.includes(lower))) {
+      return true;
+    }
+    const payerTokens = payerLower
+      .split(/\W+/)
+      .filter((t) => t.length >= 3 && !['the', 'and', 'inc', 'llc'].includes(t));
+    const hits = payerTokens.filter((t) => lower.includes(t)).length;
+    if (hits >= 2) return true;
+  }
+  return false;
+}
+
+export function parseProviderLedgerText(
+  rawText: string,
+  fileName = '',
+): ParsedProviderLedger {
+  const normalized = rawText.replace(/\r/g, '');
+  const lines = normalized
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => Boolean(l) && !/^---\s*PAGE\s+\d+\s*---$/i.test(l));
+
+  const notLedger: ParsedProviderLedger = {
+    isProviderLedger: false,
+    visits: [],
+    notesSummary: '',
+  };
+
+  const hasLedgerHeading =
+    /\b(?:account\s+ledger|payment\s+ledger|patient\s+ledger|financial\s+ledger|billing\s+ledger)\b/i.test(
+      normalized,
+    ) ||
+    /^\s*ledger\s*$/im.test(normalized) ||
+    /\bledger\b/i.test(`${fileName}\n${normalized.slice(0, 1500)}`);
+
+  const hasLedgerColumns =
+    /\bbilled\b/i.test(normalized) &&
+    /\b(?:patient\s+paid|patient\s+balance)\b/i.test(normalized) &&
+    /\b(?:adjustment|insurance\s+paid)\b/i.test(normalized);
+
+  if (!hasLedgerHeading || !hasLedgerColumns) {
+    return notLedger;
+  }
+
+  // 1. Metadata extraction (resilient to spatial PDF text AND OCR-reordered columns)
+  const extractLabeled = (labelRe: RegExp): string | undefined => {
+    const inline = labelRe.exec(normalized);
+    if (inline?.[1]?.trim()) {
+      return inline[1].trim();
+    }
+    return undefined;
+  };
+
+  const rawName = extractLabeled(/^Name[ \t]*:[ \t]*([^\n]{2,60})$/im);
+  let patientName = normalizeLastFirstName(rawName);
+  if (!patientName) {
+    const nameIdx = lines.findIndex((l) => /^Name\s*:$/i.test(l));
+    if (nameIdx >= 0) {
+      const candidate = lines.find(
+        (l) =>
+          /^[A-Za-z][A-Za-z'-]+,\s+[A-Za-z][A-Za-z .'-]+$/.test(l) &&
+          !/,\s*(?:WA|OR|CA|ID|NY|TX|FL|CO|AZ|UT|MD|DO|PT|DPT|DDS|DMD|LLC|Inc)\b/i.test(l),
+      );
+      if (candidate) patientName = normalizeLastFirstName(candidate);
+    }
+  }
+  if (!patientName) {
+    const caseIdx = lines.findIndex((l) => /^CASE\s+INFORMATION$/i.test(l));
+    const searchSlice = caseIdx >= 0 ? lines.slice(caseIdx, caseIdx + 15) : lines.slice(0, 20);
+    const candidate = searchSlice.find(
+      (l) =>
+        /^[A-Za-z][A-Za-z'-]+,\s+[A-Za-z][A-Za-z .'-]+$/.test(l) &&
+        !/,\s*(?:WA|OR|CA|ID|NY|TX|FL|CO|AZ|UT|MD|DO|PT|DPT|DDS|DMD|LLC|Inc)\b/i.test(l),
+    );
+    if (candidate) patientName = normalizeLastFirstName(candidate);
+  }
+
+  const caseName = extractLabeled(/^Case[ \t]*:[ \t]*([^\n]{2,80})$/im);
+  const clinic = extractLabeled(/^Clinic[ \t]*:[ \t]*([^\n]{2,80})$/im);
+  const caregiver = extractLabeled(/^Caregiver[ \t]*:[ \t]*([^\n]{2,80})$/im);
+  const primaryPayer = extractLabeled(/^Primary[ \t]*:[ \t]*([^\n]{2,80})$/im);
+
+  let diagnosisCodes: string | undefined;
+  const diagLabeled =
+    /^Diagnosis[ \t]*:[ \t]*([A-Z]\d{2}(?:\.[A-Z0-9]{1,4})?(?:[ \t,;]+[A-Z]\d{2}(?:\.[A-Z0-9]{1,4})?)*)/im.exec(
+      normalized,
+    );
+  if (diagLabeled?.[1]) {
+    diagnosisCodes = diagLabeled[1].replace(/\s+/g, ' ').trim();
+  }
+
+  // Provider: look after "SERVICE PROVIDER", else scan header lines for org keywords
+  let provider: string | undefined;
+  const orgKeywordRe =
+    /\b(?:physical\s+therapy|clinic|medical|associates|dental|hospital|health\s+center|surgery\s+center|rehab|llc|pllc|inc)\b/i;
+  const spIdx = lines.findIndex((l) => /^SERVICE\s+PROVIDER$/i.test(l));
+  if (spIdx >= 0 && spIdx + 1 < lines.length) {
+    const next = lines[spIdx + 1];
+    if (
+      !/^(?:ledger|date|description|billed|case\s+information|name:|diagnosis:)/i.test(next) &&
+      next.length >= 3 &&
+      next.length <= 80 &&
+      !/^\d+\s+[A-Za-z]/.test(next)
+    ) {
+      provider = toCleanTitleCase(next);
+    }
+  }
+  if (!provider) {
+    const headerSlice = lines.slice(0, 25);
+    const orgLine = headerSlice.find(
+      (l) =>
+        orgKeywordRe.test(l) &&
+        !/^(?:clinic|caregiver|case|diagnosis|name|primary|service\s+provider|ledger|date|description)\b/i.test(
+          l,
+        ) &&
+        l.length <= 80 &&
+        !/^\d{3,5}\s+/.test(l),
+    );
+    if (orgLine) provider = toCleanTitleCase(orgLine);
+  }
+  if (!provider && clinic) {
+    provider = toCleanTitleCase(clinic);
+  }
+  if (!provider && fileName) {
+    provider = fileName
+      .replace(/\.[^.]+$/, '')
+      .replace(/^\d{4}[-_]\d{2}[-_]\d{2}\s*[-_]\s*/, '')
+      .replace(/\bledger\b/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  // 2. Parse visit rows, nested payment/adjustment sub-rows, and Totals control row
+  const moneyRe = /\$?\s*([\d,]+\.\d{2})/g;
+  const visitDatePrefixRe = /^(\d{1,2}\/\d{1,2}\/\d{2,4})(?:\s+(\d{1,2}:\d{2}\s*(?:am|pm)))?\s+(.*)$/i;
+
+  const visits: ProviderLedgerVisitEntry[] = [];
+  let currentVisit: ProviderLedgerVisitEntry | null = null;
+  let parsedTotals: Omit<ProviderLedgerControlTotals, 'reconcilesWithVisits'> | null = null;
+
+  const mapLedgerAmounts = (amounts: number[]) => {
+    // 6+ cols: [billed, insurancePaid, patientPaid, adjustment, insPending, patientBalance]
+    // 5 cols:  [billed, insurancePaid, patientPaid, adjustment, patientBalance]
+    const billed = amounts[0] ?? null;
+    const insurancePaid = amounts[1] ?? null;
+    const patientPaid = amounts[2] ?? 0;
+    const adjustment = amounts[3] ?? null;
+    const patientBalance = amounts.length >= 6 ? amounts[5] : (amounts[4] ?? null);
+    return { billed, insurancePaid, patientPaid, adjustment, patientBalance };
+  };
+
+  for (const line of lines) {
+    // Totals row
+    if (/^Totals?\b/i.test(line)) {
+      const amounts = Array.from(line.matchAll(moneyRe))
+        .map((m) => parseMoneyStr(m[1]))
+        .filter((v): v is number => v !== null);
+      if (amounts.length >= 5) {
+        parsedTotals = mapLedgerAmounts(amounts);
+      }
+      currentVisit = null;
+      continue;
+    }
+
+    const dm = visitDatePrefixRe.exec(line);
+    if (!dm) continue;
+
+    const isoDate = normalizeDateToIso(dm[1]);
+    if (!isoDate) continue;
+    const hasTime = Boolean(dm[2]);
+    const rest = dm[3].trim();
+    const amounts = Array.from(rest.matchAll(moneyRe))
+      .map((m) => parseMoneyStr(m[1]))
+      .filter((v): v is number => v !== null);
+
+    // Visit summary row (>= 5 decimal money values)
+    if (amounts.length >= 5) {
+      const mapped = mapLedgerAmounts(amounts);
+      const description =
+        rest
+          .replace(/\$?\s*[\d,]+\.\d{2}/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim() || 'Service';
+
+      const visit: ProviderLedgerVisitEntry = {
+        serviceDate: isoDate,
+        description,
+        billed: mapped.billed,
+        insurancePaid: mapped.insurancePaid,
+        patientPaid: mapped.patientPaid,
+        adjustment: mapped.adjustment,
+        patientBalance: mapped.patientBalance,
+        payments: [],
+      };
+      visits.push(visit);
+      currentVisit = visit;
+      continue;
+    }
+
+    // Nested posting sub-row (no time-of-day, 1-2 decimal money values)
+    if (currentVisit && !hasTime && amounts.length >= 1 && amounts.length <= 2) {
+      const subAmount = amounts[amounts.length - 1];
+      const subLabel = rest
+        .replace(/\$?\s*[\d,]+\.\d{2}/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      if (subAmount > 0 && !isLedgerPayerOrAdjustmentLabel(subLabel, primaryPayer)) {
+        currentVisit.payments.push({
+          paymentDate: isoDate,
+          payerName: subLabel || patientName,
+          amount: roundCents(subAmount),
+        });
+      }
+    }
+  }
+
+  if (visits.length === 0) {
+    return notLedger;
+  }
+
+  // Synthesize a single payment entry only when a visit reports patientPaid > 0 with zero parsed payment sub-rows
+  for (const visit of visits) {
+    if (visit.payments.length === 0 && visit.patientPaid > 0) {
+      visit.payments.push({
+        paymentDate: visit.serviceDate,
+        payerName: patientName,
+        amount: roundCents(visit.patientPaid),
+      });
+    }
+  }
+
+  // 3. Verify control totals against sum of visit rows
+  const sumBilled = roundCents(visits.reduce((s, v) => s + (v.billed ?? 0), 0));
+  const sumInsPaid = roundCents(visits.reduce((s, v) => s + (v.insurancePaid ?? 0), 0));
+  const sumPatientPaid = roundCents(visits.reduce((s, v) => s + v.patientPaid, 0));
+  const sumAdjustment = roundCents(visits.reduce((s, v) => s + (v.adjustment ?? 0), 0));
+  const sumBalance = roundCents(visits.reduce((s, v) => s + (v.patientBalance ?? 0), 0));
+
+  const controlTotals: ProviderLedgerControlTotals = parsedTotals
+    ? {
+        ...parsedTotals,
+        reconcilesWithVisits:
+          (parsedTotals.billed === null || Math.abs(sumBilled - parsedTotals.billed) <= 0.02) &&
+          (parsedTotals.patientPaid === null ||
+            Math.abs(sumPatientPaid - parsedTotals.patientPaid) <= 0.02) &&
+          (parsedTotals.adjustment === null ||
+            Math.abs(sumAdjustment - parsedTotals.adjustment) <= 0.02),
+      }
+    : {
+        billed: sumBilled,
+        insurancePaid: sumInsPaid,
+        patientPaid: sumPatientPaid,
+        adjustment: sumAdjustment,
+        patientBalance: sumBalance,
+        reconcilesWithVisits: true,
+      };
+
+  const category =
+    inferCategoryFromText(
+      `${provider ?? ''} ${clinic ?? ''} ${caregiver ?? ''} ${caseName ?? ''} ${visits.map((v) => v.description).join(' ')}`,
+    ) ?? 'other';
+
+  const summaryLines = [
+    provider ? `Provider: ${provider}` : null,
+    patientName ? `Patient: ${patientName}` : null,
+    diagnosisCodes ? `Diagnosis: ${diagnosisCodes}` : null,
+    primaryPayer ? `Primary payer: ${primaryPayer}` : null,
+    `Visits: ${visits.length} | Billed: ${formatUsd(sumBilled)} | Adjustments: ${formatUsd(sumAdjustment)} | Patient Paid: ${formatUsd(sumPatientPaid)} | Balance: ${formatUsd(sumBalance)}`,
+  ].filter(Boolean);
+
+  return {
+    isProviderLedger: true,
+    provider,
+    clinic,
+    caregiver,
+    patientName,
+    caseName,
+    diagnosisCodes,
+    primaryPayer,
+    category,
+    visits,
+    controlTotals,
+    notesSummary: summaryLines.join('\n'),
   };
 }

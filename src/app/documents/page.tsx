@@ -13,6 +13,7 @@ import {
   listDecryptedDocuments,
   listDecryptedEncounters,
   listDecryptedPayments,
+  updateEncryptedDocumentType,
   uploadEncryptedDocument,
 } from '@/lib/vault/records';
 import type {
@@ -37,6 +38,7 @@ export default function DocumentsPage() {
   const [encounterId, setEncounterId] = useState('');
   const [paymentId, setPaymentId] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [updatingDocId, setUpdatingDocId] = useState<string | null>(null);
 
   const [viewerBytes, setViewerBytes] = useState<Uint8Array<ArrayBuffer> | null>(null);
   const [viewerMime, setViewerMime] = useState<string>('');
@@ -116,6 +118,23 @@ export default function DocumentsPage() {
       setViewerBytes(bytes);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to decrypt document');
+    }
+  }
+
+  async function handleUpdateDocType(doc: EncryptedDocument, newType: DocumentType) {
+    if (!household || doc.doc_type === newType) return;
+    setUpdatingDocId(doc.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const supabase = getSupabaseBrowserClient();
+      await updateEncryptedDocumentType(supabase, household.id, doc, newType);
+      setNotice(`Updated document type to ${DOC_TYPE_LABELS[newType]}.`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update document type');
+    } finally {
+      setUpdatingDocId(null);
     }
   }
 
@@ -262,7 +281,21 @@ export default function DocumentsPage() {
                     <tr key={doc.id} className="hover:bg-[#F7F8F9]">
                       <td className="px-4 py-3 tabular-nums">{formatDate(doc.created_at)}</td>
                       <td className="px-4 py-3 text-[#475569]">
-                        {DOC_TYPE_LABELS[doc.doc_type]}
+                        <select
+                          value={doc.doc_type}
+                          disabled={updatingDocId === doc.id}
+                          onChange={(e) =>
+                            void handleUpdateDocType(doc, e.target.value as DocumentType)
+                          }
+                          aria-label={`Document type for ${doc.original_filename || doc.standardized_filename}`}
+                          className="rounded border border-[#E2E6EC] bg-white px-2 py-1 text-xs text-[#0F172A] disabled:opacity-50"
+                        >
+                          {Object.entries(DOC_TYPE_LABELS).map(([k, label]) => (
+                            <option key={k} value={k}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
                       </td>
                       <td className="px-4 py-3 font-medium text-[#0F172A]">
                         {doc.original_filename}

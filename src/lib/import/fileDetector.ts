@@ -5,6 +5,7 @@ export type DocumentIntent =
   | 'eob_claims'
   | 'payment_receipt'
   | 'provider_statement'
+  | 'provider_ledger'
   | 'premium_statement';
 
 const DOCUMENT_EXTENSIONS = new Set([
@@ -258,6 +259,22 @@ export function classifyDocumentIntent(fileName: string, rawText: string): Docum
 
   if (isEob) {
     return 'eob_claims';
+  }
+
+  // Provider account / payment ledgers (multi-visit summary with billed/adjustment/patient paid/balance columns)
+  const hasLedgerHeading =
+    /\b(?:account\s+ledger|payment\s+ledger|patient\s+ledger|financial\s+ledger|billing\s+ledger)\b/i.test(
+      text,
+    ) ||
+    /^\s*ledger\s*$/im.test(text) ||
+    /\bledger\b/i.test(`${cleanName}\n${text.slice(0, 1500)}`);
+  const hasLedgerColumns =
+    /\bbilled\b/i.test(text) &&
+    /\b(?:patient\s+paid|patient\s+balance)\b/i.test(text) &&
+    /\b(?:adjustment|insurance\s+paid)\b/i.test(text);
+
+  if (hasLedgerHeading && hasLedgerColumns) {
+    return 'provider_ledger';
   }
 
   // Provider statements / itemized hospital, clinic, or dental bills (check before generic "payment" words)

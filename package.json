@@ -1,6 +1,6 @@
 {
   "name": "healthledger-vault",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "Zero-knowledge healthcare financial ledger, HSA vault, and local AI document processor",
   "author": "HealthLedger Vault",
   "private": true,
