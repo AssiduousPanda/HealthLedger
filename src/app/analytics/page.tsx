@@ -16,7 +16,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowUpRight, Filter, RotateCcw } from 'lucide-react';
+import { ArrowUpRight, Filter, RotateCcw, Users, X } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { useVault } from '@/components/vault/VaultProvider';
 import {
@@ -40,6 +40,7 @@ import {
   listDecryptedEncounters,
   listDecryptedPayments,
   listPaymentAllocations,
+  mergeEncounterPatientNames,
 } from '@/lib/vault/records';
 import type {
   ClinicalEncounter,
@@ -64,16 +65,23 @@ export default function AnalyticsPage() {
   const [plans, setPlans] = useState<InsurancePlanRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   // Interactive exploration controls
   const [basis, setBasis] = useState<SpendBasis>('service_date');
-  const [includePremiums, setIncludePremiums] = useState(false);
+  const [includePremiums, setIncludePremiums] = useState(true);
   const [yearFilter, setYearFilter] = useState<number | 'all'>('all');
   const [monthFilter, setMonthFilter] = useState<number | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<EncounterCategory | 'all'>('all');
   const [providerFilter, setProviderFilter] = useState<string | null>(null);
   const [patientFilter, setPatientFilter] = useState<string | 'all'>('all');
   const [sortBy, setSortBy] = useState<'date_desc' | 'amount_desc'>('date_desc');
+
+  // Member name merge modal state
+  const [mergeModalOpen, setMergeModalOpen] = useState(false);
+  const [selectedMergeNames, setSelectedMergeNames] = useState<string[]>([]);
+  const [canonicalMemberName, setCanonicalMemberName] = useState('');
+  const [mergingMembers, setMergingMembers] = useState(false);
 
   const loadData = useCallback(async () => {
     if (!household || !dek || !hmacKey) return;
@@ -113,11 +121,82 @@ export default function AnalyticsPage() {
         encounters,
         payments,
         allocations,
+        plans,
         basis,
         includePremiums,
       }),
-    [allocations, basis, encounters, includePremiums, payments],
+    [allocations, basis, encounters, includePremiums, payments, plans],
   );
+
+  // Distinct patient_name variants directly from encounters (for member merge tool)
+  const encounterMemberGroups = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const enc of encounters) {
+      const key = enc.patient_name.trim() || '';
+      const list = map.get(key);
+      if (list) list.push(enc.id);
+      else map.set(key, [enc.id]);
+    }
+    return Array.from(map.entries())
+      .map(([rawName, ids]) => ({
+        rawName,
+        displayLabel: rawName || '(Blank / Household)',
+        count: ids.length,
+        encounterIds: ids,
+      }))
+      .sort((a, b) => b.count - a.count || a.displayLabel.localeCompare(b.displayLabel));
+  }, [encounters]);
+
+  function openMergeModal() {
+    const nonEmptyTop = encounterMemberGroups.find((g) => g.rawName.length > 0);
+    setSelectedMergeNames(encounterMemberGroups.map((g) => g.rawName));
+    setCanonicalMemberName(nonEmptyTop?.rawName ?? '');
+    setMergeModalOpen(true);
+  }
+
+  async function handleMergeMemberNames(e: React.FormEvent) {
+    e.preventDefault();
+    if (!household || !dek || !hmacKey) return;
+    const targetName = canonicalMemberName.trim();
+    if (!targetName) {
+      setError('Enter a canonical member name to merge into.');
+      return;
+    }
+    const idsToUpdate: string[] = [];
+    for (const grp of encounterMemberGroups) {
+      if (selectedMergeNames.includes(grp.rawName) && grp.rawName !== targetName) {
+        idsToUpdate.push(...grp.encounterIds);
+      }
+    }
+    if (idsToUpdate.length === 0) {
+      setMergeModalOpen(false);
+      setNotice(`All selected encounters already use "${targetName}".`);
+      return;
+    }
+
+    setMergingMembers(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const supabase = getSupabaseBrowserClient();
+      const updatedCount = await mergeEncounterPatientNames(
+        supabase,
+        { householdId: household.id, dek, hmacKey },
+        idsToUpdate,
+        targetName,
+      );
+      setMergeModalOpen(false);
+      setPatientFilter('all');
+      setNotice(
+        `Merged ${updatedCount} encounter${updatedCount === 1 ? '' : 's'} into "${targetName}".`,
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to merge member names');
+    } finally {
+      setMergingMembers(false);
+    }
+  }
 
   const availableYears = useMemo(() => {
     const set = new Set<number>();
@@ -187,9 +266,14 @@ export default function AnalyticsPage() {
     () => computeSpendByMonthCategory(monthlyScopeRecords),
     [monthlyScopeRecords],
   );
+  // Cumulative YTD vs Deductible / OOP Max is strictly clinical care (premiums never count toward deductible/OOP max)
   const cumulativeYtd = useMemo(
-    () => computeCumulativeYtdByYear(crossYearRecords),
+    () => computeCumulativeYtdByYear(crossYearRecords.filter((r) => r.category !== 'premium')),
     [crossYearRecords],
+  );
+  const assumedPremiumCount = useMemo(
+    () => filteredRecords.filter((r) => r.isAssumed).length,
+    [filteredRecords],
   );
   const topProviders = useMemo(() => computeTopProviders(filteredRecords, 8), [filteredRecords]);
 
@@ -361,6 +445,25 @@ export default function AnalyticsPage() {
             </select>
           )}
 
+          {encounterMemberGroups.length > 1 && (
+            <button
+              type="button"
+              onClick={openMergeModal}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] bg-white px-2.5 py-1.5 text-xs font-medium text-[#0F5132] hover:bg-[#ECFDF5]"
+              title="Reconcile duplicate patient name spellings into one canonical name"
+            >
+              <Users className="h-3.5 w-3.5" />
+              Merge members ({encounterMemberGroups.length})
+            </button>
+          )}
+
+          {assumedPremiumCount > 0 && (
+            <span className="rounded-full bg-[#EEF1F4] px-2.5 py-1 text-[11px] font-medium text-[#475569]">
+              Includes {assumedPremiumCount} assumed plan premium
+              {assumedPremiumCount === 1 ? '' : 's'}
+            </span>
+          )}
+
           {/* Active interactive filter pills */}
           {monthFilter !== null && (
             <button
@@ -397,6 +500,20 @@ export default function AnalyticsPage() {
         {error && (
           <div className="border-b border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-sm text-[#B91C1C] sm:px-7">
             {error}
+          </div>
+        )}
+
+        {notice && (
+          <div className="flex items-center justify-between gap-3 border-b border-[#BBF7D0] bg-[#ECFDF5] px-4 py-2.5 text-sm text-[#0F5132] sm:px-7">
+            <span>{notice}</span>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              aria-label="Dismiss notice"
+              className="text-[#0F5132] hover:opacity-75"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
         )}
 
@@ -579,7 +696,7 @@ export default function AnalyticsPage() {
                       Cumulative YTD Spend vs. Plan Thresholds
                     </h2>
                     <p className="text-xs text-[#475569]">
-                      Running total Jan → Dec across years
+                      Running clinical spend Jan → Dec (premiums excluded)
                       {planThresholds
                         ? ` · ${planThresholds.planYear} ${planThresholds.planName} overlays`
                         : ''}
@@ -920,7 +1037,14 @@ export default function AnalyticsPage() {
                         <td className="whitespace-nowrap px-4 py-2.5 tabular-nums text-[#475569]">
                           {formatDate(row.date)}
                         </td>
-                        <td className="px-4 py-2.5 font-medium text-[#0F172A]">{row.provider}</td>
+                        <td className="px-4 py-2.5 font-medium text-[#0F172A]">
+                          <span>{row.provider}</span>
+                          {row.isAssumed && (
+                            <span className="ml-2 inline-flex items-center rounded-full bg-[#FFFBEB] px-2 py-0.5 text-[10px] font-medium text-[#B45309]">
+                              Assumed from plan
+                            </span>
+                          )}
+                        </td>
                         <td className="whitespace-nowrap px-4 py-2.5">
                           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F7F8F9] px-2 py-0.5 text-[11px] font-medium text-[#0F172A]">
                             <span
@@ -942,7 +1066,15 @@ export default function AnalyticsPage() {
                           {formatCurrency(row.amount)}
                         </td>
                         <td className="whitespace-nowrap px-4 py-2.5 text-right">
-                          {row.encounterId ? (
+                          {row.isAssumed ? (
+                            <Link
+                              href="/simulator"
+                              className="inline-flex items-center gap-1 font-medium text-[#475569] hover:text-[#0F172A] hover:underline"
+                            >
+                              Plan
+                              <ArrowUpRight className="h-3.5 w-3.5" />
+                            </Link>
+                          ) : row.encounterId ? (
                             <Link
                               href={`/encounters?detail=${row.encounterId}`}
                               className="inline-flex items-center gap-1 font-medium text-[#0F5132] hover:underline"
@@ -975,6 +1107,163 @@ export default function AnalyticsPage() {
           </div>
         )}
       </div>
+
+      {/* Merge Duplicate Member Names Modal */}
+      {mergeModalOpen && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4">
+          <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-xl border border-[#E2E6EC] bg-white p-6">
+            <div className="flex items-center justify-between border-b border-[#E2E6EC] pb-3">
+              <div>
+                <h2 className="text-base font-semibold text-[#0F172A]">
+                  Merge household member names
+                </h2>
+                <p className="mt-0.5 text-xs text-[#475569]">
+                  Reconcile spelling/case variants across all encrypted encounters into one
+                  canonical name.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMergeModalOpen(false)}
+                aria-label="Close modal"
+                className="text-[#475569] hover:text-[#0F172A]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleMergeMemberNames(e)} className="mt-4 space-y-4">
+              <div>
+                <div className="mb-2 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-[#0F172A]">
+                    Select variants to merge:
+                  </span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedMergeNames(encounterMemberGroups.map((g) => g.rawName))
+                      }
+                      className="text-[#0F5132] hover:underline"
+                    >
+                      Select all
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedMergeNames([])}
+                      className="text-[#475569] hover:underline"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                <div className="max-h-56 space-y-1.5 overflow-y-auto rounded-lg border border-[#E2E6EC] bg-[#F7F8F9] p-3">
+                  {encounterMemberGroups.map((grp) => {
+                    const checked = selectedMergeNames.includes(grp.rawName);
+                    return (
+                      <label
+                        key={grp.rawName || '__blank__'}
+                        className="flex cursor-pointer items-center justify-between gap-2 rounded-md bg-white px-2.5 py-1.5 text-xs"
+                      >
+                        <span className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedMergeNames((prev) => [...prev, grp.rawName]);
+                              } else {
+                                setSelectedMergeNames((prev) =>
+                                  prev.filter((n) => n !== grp.rawName),
+                                );
+                              }
+                            }}
+                            className="h-3.5 w-3.5 rounded accent-[#0F5132]"
+                          />
+                          <span className="font-medium text-[#0F172A]">{grp.displayLabel}</span>
+                        </span>
+                        <span className="tabular-nums text-[#475569]">
+                          {grp.count} visit{grp.count === 1 ? '' : 's'}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  Canonical name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={canonicalMemberName}
+                  onChange={(e) => setCanonicalMemberName(e.target.value)}
+                  placeholder="e.g. Nathaniel Stott"
+                  className="mt-1 w-full rounded-lg border border-[#E2E6EC] bg-white px-3 py-2 text-sm text-[#0F172A]"
+                />
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {encounterMemberGroups
+                    .filter((g) => g.rawName.length > 0)
+                    .slice(0, 6)
+                    .map((g) => (
+                      <button
+                        key={g.rawName}
+                        type="button"
+                        onClick={() => setCanonicalMemberName(g.rawName)}
+                        className="rounded-full border border-[#E2E6EC] bg-[#F7F8F9] px-2.5 py-0.5 text-[11px] text-[#0F172A] hover:bg-[#ECFDF5] hover:text-[#0F5132]"
+                      >
+                        {g.rawName}
+                      </button>
+                    ))}
+                </div>
+              </div>
+
+              {(() => {
+                const target = canonicalMemberName.trim();
+                const willUpdate = encounterMemberGroups
+                  .filter(
+                    (g) => selectedMergeNames.includes(g.rawName) && g.rawName !== target,
+                  )
+                  .reduce((sum, g) => sum + g.count, 0);
+                return (
+                  <p className="rounded-lg bg-[#F7F8F9] px-3 py-2 text-xs text-[#475569]">
+                    {willUpdate > 0 && target ? (
+                      <>
+                        Will re-encrypt and update{' '}
+                        <strong className="text-[#0F172A]">
+                          {willUpdate} encounter{willUpdate === 1 ? '' : 's'}
+                        </strong>{' '}
+                        to <strong className="text-[#0F172A]">{target}</strong>.
+                      </>
+                    ) : (
+                      'Select at least one variant different from the canonical name.'
+                    )}
+                  </p>
+                );
+              })()}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setMergeModalOpen(false)}
+                  className="rounded-lg border border-[#E2E6EC] bg-white px-3.5 py-2 text-xs font-medium text-[#475569] hover:text-[#0F172A]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={mergingMembers || !canonicalMemberName.trim()}
+                  className="rounded-lg bg-[#0F5132] px-4 py-2 text-xs font-medium text-white hover:bg-[#0B3E26] disabled:opacity-50"
+                >
+                  {mergingMembers ? 'Merging...' : 'Merge selected names'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </AppShell>
   );
 }

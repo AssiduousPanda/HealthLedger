@@ -297,6 +297,41 @@ export async function deleteEncounter(
   if (error) throw new Error(error.message);
 }
 
+/**
+ * Re-encrypts and updates `patient_name_encrypted` for a batch of encounters
+ * so duplicate member name variants (e.g. "NATHANIEL STOTT", "Nathan Stott", "Self")
+ * are reconciled into a single canonical name across the entire vault.
+ */
+export async function mergeEncounterPatientNames(
+  supabase: SupabaseClient,
+  ctx: VaultCryptoContext,
+  encounterIds: readonly string[],
+  canonicalName: string,
+): Promise<number> {
+  const trimmed = canonicalName.trim();
+  if (!trimmed) {
+    throw new Error('Canonical member name cannot be empty');
+  }
+  if (encounterIds.length === 0) return 0;
+
+  let updated = 0;
+  for (const id of encounterIds) {
+    const patient_name_encrypted = await encryptString(
+      ctx.dek,
+      trimmed,
+      aadForColumn('clinical_encounters', 'patient_name_encrypted', id),
+    );
+    const { error } = await supabase
+      .from('clinical_encounters')
+      .update({ patient_name_encrypted })
+      .eq('id', id)
+      .eq('household_id', ctx.householdId);
+    if (error) throw new Error(error.message);
+    updated += 1;
+  }
+  return updated;
+}
+
 // ============================================================
 // Payments & Allocations
 // ============================================================

@@ -299,4 +299,56 @@ describe('analytics/spending', () => {
     expect(picked?.deductible).toBe(3500);
     expect(picked?.oopMax).toBe(7000);
   });
+
+  it('auto-fills assumed monthly premiums from saved plans and reconciles against recorded receipts', () => {
+    const plan2026: InsurancePlanRow = {
+      id: 'plan-2026',
+      household_id: 'hh-1',
+      plan_year: 2026,
+      plan_name: 'Bronze HDHP 2026',
+      carrier_name: 'Premera',
+      plan_type: 'HDHP_HSA',
+      is_active_plan: true,
+      monthly_premium: 600,
+      estimated_monthly_aptc: 50,
+      employer_hsa_seed: 0,
+      annual_deductible_individual: 3500,
+      annual_deductible_family: null,
+      oop_max_individual: 7000,
+      oop_max_family: null,
+      coinsurance_rate: 0.2,
+      copay_rules_json: {},
+      sbc_storage_path: null,
+      sbc_encryption_iv: null,
+      benefit_booklet_storage_path: null,
+      benefit_booklet_encryption_iv: null,
+      created_at: '2026-01-01T00:00:00Z',
+    };
+
+    // Fixture `encounters` already has a recorded 2026-01-01 premium ($600).
+    // As of 2026-03-25, elapsed months are Jan, Feb, Mar -> Jan is reconciled (real), Feb & Mar are assumed ($550 net).
+    const records = buildSpendRecords({
+      encounters,
+      payments,
+      allocations,
+      plans: [plan2026],
+      basis: 'service_date',
+      includePremiums: true,
+      asOfDate: '2026-03-25',
+    });
+
+    const premiums2026 = records.filter((r) => r.category === 'premium' && r.year === 2026);
+    expect(premiums2026).toHaveLength(3);
+
+    const jan = premiums2026.find((r) => r.month === 1);
+    const feb = premiums2026.find((r) => r.month === 2);
+    const mar = premiums2026.find((r) => r.month === 3);
+
+    expect(jan?.isAssumed).toBeUndefined();
+    expect(jan?.amount).toBe(600);
+    expect(feb?.isAssumed).toBe(true);
+    expect(feb?.amount).toBe(550);
+    expect(mar?.isAssumed).toBe(true);
+    expect(mar?.amount).toBe(550);
+  });
 });

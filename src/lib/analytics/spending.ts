@@ -25,6 +25,7 @@ export interface SpendRecord {
   netPaid: number;
   paidWithHsa: boolean;
   encounterId: string | null;
+  isAssumed?: boolean;
 }
 
 export interface SpendFilters {
@@ -114,18 +115,98 @@ function parseIsoDateParts(iso: string | null | undefined): { year: number; mont
   return { year, month };
 }
 
+function appendAssumedMonthlyPremiums(args: {
+  records: SpendRecord[];
+  plans: readonly InsurancePlanRow[];
+  basis: SpendBasis;
+  asOfDate?: string;
+}): void {
+  const { records, plans, basis, asOfDate } = args;
+  if (plans.length === 0) return;
+
+  const refIso = asOfDate ?? new Date().toISOString().slice(0, 10);
+  const refParts = parseIsoDateParts(refIso);
+  const currentYear = refParts?.year ?? new Date().getFullYear();
+  const currentMonth = refParts?.month ?? new Date().getMonth() + 1;
+
+  // Track months that already have a real recorded premium (auto-reconciled)
+  const recordedPremiumMonths = new Set<string>();
+  for (const r of records) {
+    if (r.category === 'premium') {
+      recordedPremiumMonths.add(`${r.year}-${String(r.month).padStart(2, '0')}`);
+    }
+  }
+
+  // Pick one primary plan per plan_year (active plan wins if multiple exist)
+  const byYear = new Map<number, InsurancePlanRow[]>();
+  for (const p of plans) {
+    const list = byYear.get(p.plan_year);
+    if (list) list.push(p);
+    else byYear.set(p.plan_year, [p]);
+  }
+
+  for (const [planYear, yearPlans] of byYear.entries()) {
+    if (planYear > currentYear) continue;
+    const chosen = yearPlans.find((p) => p.is_active_plan) ?? yearPlans[0];
+    if (!chosen) continue;
+
+    const netMonthly = roundCents(
+      Math.max(0, chosen.monthly_premium - (chosen.estimated_monthly_aptc ?? 0)),
+    );
+    if (netMonthly <= 0) continue;
+
+    const maxMonth = planYear === currentYear ? currentMonth : 12;
+    const label = [chosen.carrier_name, chosen.plan_name]
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .join(' — ');
+
+    for (let m = 1; m <= maxMonth; m++) {
+      const mm = String(m).padStart(2, '0');
+      const ymKey = `${planYear}-${mm}`;
+      if (recordedPremiumMonths.has(ymKey)) continue;
+
+      records.push({
+        id: `assumed-premium-${planYear}-${mm}`,
+        kind: basis === 'service_date' ? 'encounter' : 'payment',
+        date: `${planYear}-${mm}-01`,
+        year: planYear,
+        month: m,
+        category: 'premium',
+        provider: label || 'Insurance Plan Premium',
+        patient: 'Household',
+        amount: netMonthly,
+        billed: netMonthly,
+        allowed: netMonthly,
+        insurancePaid: 0,
+        networkDiscount: 0,
+        netPaid: netMonthly,
+        paidWithHsa: false,
+        encounterId: null,
+        isAssumed: true,
+      });
+    }
+  }
+}
+
 /**
  * Normalizes either ClinicalEncounters (Service Date lens) or PaymentTransactions
  * (Payment Date / Cash-Flow lens) into a uniform list of SpendRecords.
+ * When `includePremiums` is true and `plans` are provided, any elapsed plan month
+ * without a recorded premium receipt is automatically filled with the plan's net
+ * monthly premium (`monthly_premium - estimated_monthly_aptc`), and automatically
+ * yields to any recorded premium receipt for that month.
  */
 export function buildSpendRecords(args: {
   encounters: readonly ClinicalEncounter[];
   payments: readonly PaymentTransaction[];
   allocations: readonly PaymentAllocationRow[];
+  plans?: readonly InsurancePlanRow[];
   basis: SpendBasis;
   includePremiums: boolean;
+  asOfDate?: string;
 }): SpendRecord[] {
-  const { encounters, payments, allocations, basis, includePremiums } = args;
+  const { encounters, payments, allocations, plans = [], basis, includePremiums, asOfDate } = args;
 
   if (basis === 'service_date') {
     const out: SpendRecord[] = [];
@@ -158,6 +239,9 @@ export function buildSpendRecords(args: {
         paidWithHsa: false,
         encounterId: enc.id,
       });
+    }
+    if (includePremiums && plans.length > 0) {
+      appendAssumedMonthlyPremiums({ records: out, plans, basis, asOfDate });
     }
     return out.sort((a, b) => b.date.localeCompare(a.date));
   }
@@ -213,6 +297,10 @@ export function buildSpendRecords(args: {
       paidWithHsa: pay.paid_directly_with_hsa,
       encounterId: primaryEnc?.id ?? null,
     });
+  }
+
+  if (includePremiums && plans.length > 0) {
+    appendAssumedMonthlyPremiums({ records: out, plans, basis, asOfDate });
   }
 
   return out.sort((a, b) => b.date.localeCompare(a.date));
