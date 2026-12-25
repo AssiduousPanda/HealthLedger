@@ -5,13 +5,14 @@
 ## 1. Project Overview & Current Status
 - **App:** HealthLedger Vault — zero-knowledge healthcare financial ledger, longitudinal health record, insurance plan simulator, and local-AI document processor (`Next.js 16.5.1` + `Supabase` + `Vercel` + Windows `Electron 45` `.exe` desktop app).
 - **Spec Progress:** Phases 1, 1.5, 2, 3, 4, and 5 of `SPEC.md` (v4.1) are implemented and verified (5-Stage Spatial PDF Normalizer, 5-Way Document Router, Header-Bound EOB/Receipt/Statement/Premium/Save-It Parsers, Control-Total & Constraint Solver, Subset-Sum & Claim-Lineage `00 -> 01` Reconciler, and `AUTO-COPAY:<claim_id>` Grade B -> Grade A lifecycle).
-- **Current Release:** `v0.1.16` (`package.json` version `0.1.16`).
+- **Current Release:** `v0.1.17` (`package.json` version `0.1.17`).
 
 ### App Routes
 - `/` — Vault Overview (household metrics, YoY spending, HSA substantiation status; no duplicate import CTA)
 - `/encounters` — Medical encounters, billed vs. allowed vs. patient responsibility, attached PDF/artifact preview (`<DocumentPreview>`) & inline attachment uploader
 - `/payments` — Payments across HSA, FSA, cards, and bank accounts
 - `/hsa` — HSA/FSA distribution matching, substantiation checklist, and IRS Audit ZIP export
+- `/analytics` — Interactive Spend Analytics (`recharts`: Cumulative YTD vs. deductible/OOP max, Spend by Month & Year × Category, Top Providers, Billed-to-OOP breakdown, Service vs. Payment Date lens, and click-to-drill-down records)
 - `/documents` — Encrypted `phi-vault` document vault + canvas `<DocumentPreview>` viewer (`pdfjs-dist`, required for Electron)
 - `/import` — Unified **Import Files** page (auto-detects PDFs, photos, plan benefit docs/SBCs, CSV, `.xlsx`; batch `Scan Queue` with live OCR/AI status pills & persistent per-item drafts; `/inbox` redirects here)
 - `/simulator` — **Medical Plans** (2 tabs: **Plan Comparison** defaulting to last 4 plan years with editorial cards, `<DocumentPreview>`, and side-by-side table; **Cost Modeler** replaying **Last year**, **Worst year**, **Best year**, or **Selected year** history)

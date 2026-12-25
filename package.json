@@ -1,6 +1,6 @@
 {
   "name": "healthledger-vault",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "description": "Zero-knowledge healthcare financial ledger, HSA vault, and local AI document processor",
   "author": "HealthLedger Vault",
   "private": true,
@@ -34,6 +34,7 @@
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "read-excel-file": "9.3.29",
+    "recharts": "^3.11.3",
     "tesseract.js": "7.0.0"
   },
   "devDependencies": {

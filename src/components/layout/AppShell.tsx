@@ -6,6 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import {
   Activity,
   Archive,
+  BarChart3,
   Calculator,
   CreditCard,
   FileText,
@@ -28,6 +29,7 @@ const NAV_ITEMS = [
   { href: '/encounters', label: 'Encounters', icon: Stethoscope },
   { href: '/payments', label: 'Payments', icon: CreditCard },
   { href: '/hsa', label: 'HSA distributions', icon: Landmark },
+  { href: '/analytics', label: 'Analytics', icon: BarChart3 },
   { href: '/documents', label: 'Documents', icon: FileText },
   { href: '/simulator', label: 'Medical plans', icon: Calculator },
   { href: '/health', label: 'Health & insights', icon: Activity },
@@ -195,7 +197,9 @@ export function AppShell({
         className="no-print fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 border-t border-[#E2E6EC] bg-white md:hidden"
         aria-label="Mobile navigation"
       >
-        {[NAV_ITEMS[0], NAV_ITEMS[1], NAV_ITEMS[2], NAV_ITEMS[8], NAV_ITEMS[10]].map((item) => {
+        {NAV_ITEMS.filter((item) =>
+          ['/', '/import', '/encounters', '/analytics', '/settings'].includes(item.href),
+        ).map((item) => {
           const Icon = item.icon;
           const active =
             item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
