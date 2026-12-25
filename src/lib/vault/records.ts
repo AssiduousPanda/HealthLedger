@@ -870,6 +870,21 @@ export async function updateEncryptedDocumentEncounterLink(
   if (error) throw new Error(error.message);
 }
 
+export async function updateEncryptedDocumentPaymentLink(
+  supabase: SupabaseClient,
+  householdId: string,
+  documentId: string,
+  paymentId: string | null,
+): Promise<void> {
+  const { error } = await supabase
+    .from('encrypted_documents')
+    .update({ payment_id: paymentId })
+    .eq('id', documentId)
+    .eq('household_id', householdId);
+
+  if (error) throw new Error(error.message);
+}
+
 export async function deleteEncryptedDocument(
   supabase: SupabaseClient,
   householdId: string,

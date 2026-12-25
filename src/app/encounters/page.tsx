@@ -25,6 +25,8 @@ import {
 } from '@/components/encounters/EncounterLedgerRow';
 import { AppShell } from '@/components/layout/AppShell';
 import { useVault } from '@/components/vault/VaultProvider';
+import { parsePaymentReceiptText } from '@/lib/ai/eobParser';
+import { extractTextFromPdfBytes } from '@/lib/ai/pdfExtract';
 import {
   CATEGORY_LABELS,
   DOC_TYPE_LABELS,
@@ -45,9 +47,11 @@ import {
   listPaymentAllocations,
   markEncounterPaidStandingRule,
   updateEncryptedDocumentEncounterLink,
+  updateEncryptedDocumentPaymentLink,
   updateEncryptedDocumentType,
   uploadEncryptedDocument,
   upsertEncryptedEncounter,
+  upsertEncryptedPayment,
   type UpsertEncounterInput,
 } from '@/lib/vault/records';
 import { providerSimilarityScore } from '@/lib/vault/visitMatcher';
@@ -528,13 +532,169 @@ export default function EncountersPage() {
     }
   }
 
+  async function extractAndLinkPaymentFromProof(args: {
+    documentId: string;
+    fileName: string;
+    mimeType: string;
+    bytes: Uint8Array;
+    encounter: ClinicalEncounter;
+  }): Promise<{
+    status: 'created' | 'linked_existing' | 'not_receipt' | 'no_text';
+    totalPaid?: number;
+    allocAmount?: number;
+    paymentDate?: string;
+    payee?: string;
+  }> {
+    if (!household || !dek || !hmacKey) return { status: 'no_text' };
+
+    const lowerName = args.fileName.toLowerCase();
+    let rawText = '';
+    if (args.mimeType === 'application/pdf' || lowerName.endsWith('.pdf')) {
+      const extracted = await extractTextFromPdfBytes(args.bytes);
+      rawText = extracted.text ?? '';
+    } else if (args.mimeType.startsWith('text/') || lowerName.endsWith('.txt')) {
+      rawText = new TextDecoder().decode(args.bytes);
+    }
+    if (!rawText.trim()) return { status: 'no_text' };
+
+    const receipt = parsePaymentReceiptText(rawText, args.fileName);
+    if (!receipt.isPaymentReceipt || !receipt.totalAmount || receipt.totalAmount <= 0) {
+      return { status: 'not_receipt' };
+    }
+
+    const totalPaid = Math.round(receipt.totalAmount * 100) / 100;
+    const paymentDate = receipt.paymentDate || args.encounter.service_date;
+    const payee = receipt.payee?.trim() || args.encounter.provider;
+    const serial =
+      receipt.transactionNumber || receipt.traceNumber || receipt.recordNumber || null;
+    const paidWithHsa = /\bhsa\b/i.test(receipt.paymentMethodSummary ?? '');
+    const paymentMethod =
+      receipt.paymentMethodSummary ||
+      (receipt.cardBrand && receipt.cardLast4
+        ? `${receipt.cardBrand} ending in ${receipt.cardLast4}`
+        : null);
+
+    // Deduplicate against existing payments (exact serial, or same date + amount + payee)
+    const existingPayment = payments.find((p) => {
+      if (serial && p.receipt_serial && p.receipt_serial.trim() === serial.trim()) {
+        return true;
+      }
+      return (
+        p.payment_date === paymentDate &&
+        Math.abs(p.total_paid - totalPaid) <= 0.02 &&
+        providerSimilarityScore(p.payee, payee) >= 0.45
+      );
+    });
+
+    const supabase = getSupabaseBrowserClient();
+    const ctx = { householdId: household.id, dek, hmacKey };
+    const paymentId = existingPayment
+      ? existingPayment.id
+      : await upsertEncryptedPayment(supabase, ctx, {
+          payment_date: paymentDate,
+          payee,
+          total_paid: totalPaid,
+          payment_method: paymentMethod,
+          paid_directly_with_hsa: paidWithHsa,
+          receipt_serial: serial,
+          payment_status: 'paid',
+          import_source: 'inbox_ai',
+          notes: receipt.notesSummary || undefined,
+        });
+
+    await updateEncryptedDocumentPaymentLink(supabase, household.id, args.documentId, paymentId);
+
+    const alreadyLinkedToThisEnc = allocations.some(
+      (a) => a.payment_id === paymentId && a.encounter_id === args.encounter.id,
+    );
+    let allocAmount = 0;
+    if (!alreadyLinkedToThisEnc) {
+      const alreadyAllocated = existingPayment ? (allocatedByPaymentId.get(paymentId) ?? 0) : 0;
+      const available = Math.max(0, Math.round((totalPaid - alreadyAllocated) * 100) / 100);
+      if (available > 0) {
+        const unpaid = Math.max(
+          0,
+          Math.round((args.encounter.patient_responsibility - args.encounter.substantiation.net_paid) * 100) /
+            100,
+        );
+        allocAmount =
+          args.encounter.patient_responsibility > 0 && unpaid > 0
+            ? Math.min(available, unpaid)
+            : available;
+        await createPaymentAllocation(supabase, household.id, {
+          payment_id: paymentId,
+          encounter_id: args.encounter.id,
+          allocation_type: 'payment',
+          allocated_amount: Math.round(allocAmount * 100) / 100,
+        });
+      }
+    }
+
+    return {
+      status: existingPayment ? 'linked_existing' : 'created',
+      totalPaid,
+      allocAmount,
+      paymentDate,
+      payee,
+    };
+  }
+
+  async function handleRecordPaymentFromAttachedDoc(
+    doc: EncryptedDocument,
+    encounter: ClinicalEncounter,
+  ) {
+    if (!household || !dek || !hmacKey) return;
+    setUpdatingDocId(doc.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const bytesToParse =
+        detailActiveDocId === doc.id && detailPreviewBytes
+          ? detailPreviewBytes
+          : (await downloadAndDecryptDocument(getSupabaseBrowserClient(), dek, doc)).bytes;
+      const result = await extractAndLinkPaymentFromProof({
+        documentId: doc.id,
+        fileName: doc.original_filename || doc.standardized_filename,
+        mimeType: doc.standardized_filename.toLowerCase().endsWith('.pdf')
+          ? 'application/pdf'
+          : 'application/octet-stream',
+        bytes: bytesToParse,
+        encounter,
+      });
+      await loadData();
+      if (result.status === 'created') {
+        setNotice(
+          `Recorded payment of ${formatCurrency(result.totalPaid ?? 0)} to ${result.payee} (${formatDate(result.paymentDate ?? '')})${
+            result.allocAmount ? ` and linked ${formatCurrency(result.allocAmount)} to this visit` : ''
+          }.`,
+        );
+      } else if (result.status === 'linked_existing') {
+        setNotice(
+          `Matched existing payment of ${formatCurrency(result.totalPaid ?? 0)} to ${result.payee} (${formatDate(result.paymentDate ?? '')})${
+            result.allocAmount ? ` and linked ${formatCurrency(result.allocAmount)} to this visit` : ''
+          }.`,
+        );
+      } else {
+        setError(
+          'Could not automatically detect a payment total in this file. Record or link the payment manually on the left.',
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to extract payment from receipt');
+    } finally {
+      setUpdatingDocId(null);
+    }
+  }
+
   async function handleAttachFileToEncounter(file: File | null, targetEncounter?: ClinicalEncounter) {
     const encId = targetEncounter?.id ?? form.id;
     const svcDate = targetEncounter?.service_date ?? form.service_date;
     if (!file || !encId || !household || !dek || !hmacKey) return;
     setAttachingDoc(true);
     setError(null);
+    setNotice(null);
     try {
+      const rawBytes = new Uint8Array(await file.arrayBuffer());
       const supabase = getSupabaseBrowserClient();
       const uploaded = await uploadEncryptedDocument(
         supabase,
@@ -546,7 +706,35 @@ export default function EncountersPage() {
           encounter_id: encId,
         },
       );
+
+      let receiptSummary: string | null = null;
+      if (attachDocType === 'payment_proof' && targetEncounter) {
+        try {
+          const result = await extractAndLinkPaymentFromProof({
+            documentId: uploaded.documentId,
+            fileName: file.name,
+            mimeType: file.type,
+            bytes: rawBytes,
+            encounter: targetEncounter,
+          });
+          if (result.status === 'created') {
+            receiptSummary = `Attached receipt, recorded payment of ${formatCurrency(result.totalPaid ?? 0)} to ${result.payee} (${formatDate(result.paymentDate ?? '')})${
+              result.allocAmount ? `, and linked ${formatCurrency(result.allocAmount)} to this visit.` : '.'
+            }`;
+          } else if (result.status === 'linked_existing') {
+            receiptSummary = `Attached receipt and linked existing payment of ${formatCurrency(result.totalPaid ?? 0)} to ${result.payee} (${formatDate(result.paymentDate ?? '')}).`;
+          } else {
+            receiptSummary =
+              'Attached payment proof, but could not auto-detect a payment amount. Link or record the payment manually on the left.';
+          }
+        } catch {
+          receiptSummary =
+            'Attached payment proof, but automatic receipt parsing failed. Link or record the payment manually on the left.';
+        }
+      }
+
       await loadData();
+      if (receiptSummary) setNotice(receiptSummary);
       if (detailEncounter && detailEncounter.id === encId) {
         const freshDocs = await listDecryptedDocuments(supabase, {
           householdId: household.id,
@@ -1269,11 +1457,27 @@ export default function EncountersPage() {
                             </p>
                           )}
                           {activeDetailDoc.doc_type === 'payment_proof' &&
-                            linkedPayments.length === 0 && (
-                              <p className="mt-0.5 text-[11px] text-[#92400E]">
-                                Tip: Link or record an out-of-pocket payment on the left to move
-                                this visit into your HSA bank.
-                              </p>
+                            !activeDetailDoc.payment_id && (
+                              <div className="mt-1 flex flex-wrap items-center gap-2">
+                                <p className="text-[11px] text-[#92400E]">
+                                  No payment record linked to this receipt yet.
+                                </p>
+                                <button
+                                  type="button"
+                                  disabled={updatingDocId === activeDetailDoc.id}
+                                  onClick={() =>
+                                    void handleRecordPaymentFromAttachedDoc(
+                                      activeDetailDoc,
+                                      liveEncounter,
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded border border-[#0F5132] bg-[#0F5132] px-2 py-0.5 text-[11px] font-medium text-white hover:bg-[#0B3E26] disabled:opacity-50"
+                                >
+                                  {updatingDocId === activeDetailDoc.id
+                                    ? 'Scanning receipt...'
+                                    : 'Record & link payment'}
+                                </button>
+                              </div>
                             )}
                         </div>
                         <label className="flex items-center gap-1.5 whitespace-nowrap text-[#475569]">

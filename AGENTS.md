@@ -5,7 +5,7 @@
 ## 1. Project Overview & Current Status
 - **App:** HealthLedger Vault — zero-knowledge healthcare financial ledger, longitudinal health record, insurance plan simulator, and local-AI document processor (`Next.js 16.5.1` + `Supabase` + `Vercel` + Windows `Electron 45` `.exe` desktop app).
 - **Spec Progress:** Phases 1, 1.5, 2, 3, 4, and 5 of `SPEC.md` (v4.1) are implemented and verified (5-Stage Spatial PDF Normalizer, 5-Way Document Router, Header-Bound EOB/Receipt/Statement/Premium/Save-It Parsers, Control-Total & Constraint Solver, Subset-Sum & Claim-Lineage `00 -> 01` Reconciler, and `AUTO-COPAY:<claim_id>` Grade B -> Grade A lifecycle).
-- **Current Release:** `v0.1.15` (`package.json` version `0.1.15`).
+- **Current Release:** `v0.1.16` (`package.json` version `0.1.16`).
 
 ### App Routes
 - `/` — Vault Overview (household metrics, YoY spending, HSA substantiation status; no duplicate import CTA)
