@@ -197,6 +197,13 @@ export function VaultUnlockView() {
           </div>
         )}
 
+        {webAuthnReady && passkeys.length === 0 && !isDesktopApp && (
+          <p className="mt-4 rounded-lg border border-[#E2E6EC] bg-[#F7F8F9] px-3.5 py-2.5 text-xs text-[#475569]">
+            Want Face ID / Touch ID unlock on this device? Unlock once with your master passphrase,
+            then enroll in <strong>Settings → Passkey / Face ID</strong>.
+          </p>
+        )}
+
         <div className="mt-5 grid grid-cols-2 rounded-lg bg-[#EEF1F4] p-1 text-sm">
           <button
             type="button"

@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Cpu, Fingerprint, LogOut, Palette, Save, ShieldCheck, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
-import { useVault } from '@/components/vault/VaultProvider';
+import { useVault, type PendingPasskeyEnrollment } from '@/components/vault/VaultProvider';
 import { checkOllamaHealth } from '@/lib/ai/ollama';
 import {
   AI_PRESETS,
@@ -84,6 +84,7 @@ export default function SettingsPage() {
     refreshAccountState,
     rotatePassphrase,
     enrollPasskey,
+    completePasskeyEnrollment,
     removePasskey,
     signOut,
   } = useVault();
@@ -104,6 +105,7 @@ export default function SettingsPage() {
   const [rpId, setRpId] = useState('');
   const [deviceName, setDeviceName] = useState('');
   const [enrollPassphrase, setEnrollPassphrase] = useState('');
+  const [pendingPasskey, setPendingPasskey] = useState<PendingPasskeyEnrollment | null>(null);
   const [enrollBusy, setEnrollBusy] = useState(false);
   const [enrollMsg, setEnrollMsg] = useState<string | null>(null);
   const [enrollErr, setEnrollErr] = useState<string | null>(null);
@@ -330,7 +332,40 @@ export default function SettingsPage() {
     setEnrollMsg(null);
     setEnrollBusy(true);
     try {
-      await enrollPasskey(enrollPassphrase, deviceName);
+      const result = await enrollPasskey(enrollPassphrase, deviceName);
+      if (result.status === 'needs_confirmation') {
+        setPendingPasskey(result.pending);
+        setEnrollMsg(
+          'Step 1 complete! Tap "Activate Face ID / Passkey" below to finish setup.',
+        );
+      } else {
+        setPendingPasskey(null);
+        setEnrollPassphrase('');
+        setEnrollMsg(
+          'Passkey enrolled with WebAuthn PRF. This device can now unlock the vault with one tap.',
+        );
+      }
+    } catch (err) {
+      if (err instanceof PrfUnsupportedError) {
+        setEnrollErr(err.message);
+      } else {
+        setEnrollErr(
+          err instanceof Error ? err.message : 'Failed to enroll Passkey / Face ID unlock.',
+        );
+      }
+    } finally {
+      setEnrollBusy(false);
+    }
+  }
+
+  async function handleCompletePasskeyEnrollment() {
+    if (!pendingPasskey) return;
+    setEnrollErr(null);
+    setEnrollMsg(null);
+    setEnrollBusy(true);
+    try {
+      await completePasskeyEnrollment(pendingPasskey, enrollPassphrase);
+      setPendingPasskey(null);
       setEnrollPassphrase('');
       setEnrollMsg(
         'Passkey enrolled with WebAuthn PRF. This device can now unlock the vault with one tap.',
@@ -338,9 +373,12 @@ export default function SettingsPage() {
     } catch (err) {
       if (err instanceof PrfUnsupportedError) {
         setEnrollErr(err.message);
+        setPendingPasskey(null);
       } else {
         setEnrollErr(
-          err instanceof Error ? err.message : 'Failed to enroll Passkey / Face ID unlock.',
+          err instanceof Error
+            ? err.message
+            : 'Could not activate Passkey / Face ID unlock. Check your master passphrase and try again.',
         );
       }
     } finally {
@@ -708,14 +746,47 @@ export default function SettingsPage() {
                 </p>
               )}
 
-              <button
-                type="submit"
-                disabled={enrollBusy || !enrollPassphrase}
-                className="hl-transition inline-flex items-center gap-2 rounded-lg bg-[#0F5132] px-4 py-2 text-sm font-medium text-white hover:bg-[#0B3D26] disabled:opacity-50"
-              >
-                <Fingerprint className="h-4 w-4" />
-                {enrollBusy ? 'Creating PRF passkey...' : 'Enroll this device'}
-              </button>
+              {pendingPasskey ? (
+                <div className="space-y-3 rounded-lg border border-[#BBF7D0] bg-[#ECFDF5] p-4">
+                  <p className="text-xs text-[#0F5132]">
+                    <strong>Step 2 of 2 (iOS / Safari):</strong> Tap below to verify Face ID once
+                    more and activate biometric vault unlock for{' '}
+                    <strong>{pendingPasskey.deviceName}</strong>.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={enrollBusy || !enrollPassphrase}
+                      onClick={() => void handleCompletePasskeyEnrollment()}
+                      className="hl-transition inline-flex items-center gap-2 rounded-lg bg-[#0F5132] px-4 py-2 text-sm font-medium text-white hover:bg-[#0B3D26] disabled:opacity-50"
+                    >
+                      <Fingerprint className="h-4 w-4" />
+                      {enrollBusy ? 'Activating Face ID...' : 'Activate Face ID / Passkey'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={enrollBusy}
+                      onClick={() => {
+                        setPendingPasskey(null);
+                        setEnrollMsg(null);
+                        setEnrollErr(null);
+                      }}
+                      className="rounded-lg border border-[#E2E6EC] bg-white px-3 py-2 text-xs font-medium text-[#475569] hover:text-[#0F172A]"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={enrollBusy || !enrollPassphrase}
+                  className="hl-transition inline-flex items-center gap-2 rounded-lg bg-[#0F5132] px-4 py-2 text-sm font-medium text-white hover:bg-[#0B3D26] disabled:opacity-50"
+                >
+                  <Fingerprint className="h-4 w-4" />
+                  {enrollBusy ? 'Creating PRF passkey...' : 'Enroll this device'}
+                </button>
+              )}
             </form>
           )}
         </section>

@@ -129,12 +129,34 @@ export async function getPrfAssertion(options: {
   return bufferSourceToBytes(firstResult);
 }
 
-export async function createPrfPasskeyCredential(options: {
+export type BeginPrfPasskeyCreationResult =
+  | {
+      status: 'complete';
+      credentialId: string;
+      prfOutput: Uint8Array<ArrayBuffer>;
+    }
+  | {
+      status: 'needs_assertion';
+      credentialId: string;
+    };
+
+/**
+ * Phase 1 of WebAuthn PRF enrollment: calls `navigator.credentials.create()`
+ * immediately so iOS Safari / iOS PWA never expires the user tap gesture.
+ *
+ * - On Chrome/Edge/macOS that evaluate `prf.eval.first` during `create()`,
+ *   returns `{ status: 'complete', credentialId, prfOutput }`.
+ * - On iOS 18+ WebKit (Safari & Home Screen PWA), `create()` returns
+ *   `prf.enabled === true` without `results.first`; returns
+ *   `{ status: 'needs_assertion', credentialId }` so the UI can prompt a
+ *   fresh user tap before calling `getPrfAssertion()`.
+ */
+export async function beginPrfPasskeyCreation(options: {
   userId: string;
   userEmail: string;
   rpId: string;
   prfSaltBytes: Uint8Array;
-}): Promise<{ credentialId: string; prfOutput: Uint8Array<ArrayBuffer> }> {
+}): Promise<BeginPrfPasskeyCreationResult> {
   if (!isWebAuthnAvailable()) {
     throw new PrfUnsupportedError('WebAuthn is not available in this browser.');
   }
@@ -182,20 +204,40 @@ export async function createPrfPasskeyCredential(options: {
 
   if (directFirst && directFirst.byteLength > 0) {
     return {
+      status: 'complete',
       credentialId,
       prfOutput: bufferSourceToBytes(directFirst),
     };
   }
 
   if (extResults.prf?.enabled === true) {
-    // Some authenticators signal PRF support during create() and return eval results on get()
-    const prfOutput = await getPrfAssertion({
+    return {
+      status: 'needs_assertion',
       credentialId,
-      rpId: options.rpId,
-      prfSaltBytes: options.prfSaltBytes,
-    });
-    return { credentialId, prfOutput };
+    };
   }
 
   throw new PrfUnsupportedError();
+}
+
+export async function createPrfPasskeyCredential(options: {
+  userId: string;
+  userEmail: string;
+  rpId: string;
+  prfSaltBytes: Uint8Array;
+}): Promise<{ credentialId: string; prfOutput: Uint8Array<ArrayBuffer> }> {
+  const firstStep = await beginPrfPasskeyCreation(options);
+  if (firstStep.status === 'complete') {
+    return {
+      credentialId: firstStep.credentialId,
+      prfOutput: firstStep.prfOutput,
+    };
+  }
+
+  const prfOutput = await getPrfAssertion({
+    credentialId: firstStep.credentialId,
+    rpId: options.rpId,
+    prfSaltBytes: options.prfSaltBytes,
+  });
+  return { credentialId: firstStep.credentialId, prfOutput };
 }

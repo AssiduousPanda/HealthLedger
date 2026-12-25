@@ -13,6 +13,7 @@ import {
 import {
   PrfUnsupportedError,
   aadForPrfDekWrap,
+  beginPrfPasskeyCreation,
   createPrfPasskeyCredential,
   derivePrfKek,
   getPrfAssertion,
@@ -109,6 +110,34 @@ describe('WebAuthn PRF Registration & Assertion Flows', () => {
 
     expect(result.credentialId).toBe(bytesToBase64Url(rawId));
     expect(Buffer.from(result.prfOutput)).toEqual(Buffer.from(prfBytes));
+  });
+
+  it('returns needs_assertion from beginPrfPasskeyCreation on iOS WebKit when create() enables PRF without results', async () => {
+    const rawId = toBufferSource(utf8ToBytes('ios-cred-1'));
+    const getSpy = vi.fn();
+
+    installMockWebAuthn({
+      create: async () =>
+        ({
+          rawId: rawId.buffer,
+          getClientExtensionResults: () => ({
+            prf: { enabled: true },
+          }),
+        }) as unknown as PublicKeyCredential,
+      get: getSpy,
+    });
+
+    const step1 = await beginPrfPasskeyCreation({
+      userId: 'u-ios',
+      userEmail: 'alex@example.com',
+      rpId: 'vault.example.com',
+      prfSaltBytes: new Uint8Array(32).fill(5),
+    });
+
+    expect(step1.status).toBe('needs_assertion');
+    expect(step1.credentialId).toBe(bytesToBase64Url(rawId));
+    // Must NOT chain navigator.credentials.get() inside step 1 (preserves iOS user gesture)
+    expect(getSpy).not.toHaveBeenCalled();
   });
 
   it('falls back to a follow-up get() assertion when create() returns prf.enabled=true without results', async () => {

@@ -26,7 +26,7 @@ import {
 } from '@/lib/crypto/kdf';
 import {
   aadForPrfDekWrap,
-  createPrfPasskeyCredential,
+  beginPrfPasskeyCreation,
   derivePrfKek,
   getPrfAssertion,
 } from '@/lib/crypto/webauthnPrf';
@@ -94,6 +94,16 @@ function getDesktopVaultApi(): DesktopVaultBridgeApi | undefined {
   ).__HEALTHLEDGER_DESKTOP__?.vaultApi;
 }
 
+export interface PendingPasskeyEnrollment {
+  credentialId: string;
+  prfSaltB64: string;
+  deviceName: string;
+}
+
+export type EnrollPasskeyResult =
+  | { status: 'enrolled' }
+  | { status: 'needs_confirmation'; pending: PendingPasskeyEnrollment };
+
 interface VaultContextValue {
   status: VaultStatus;
   user: User | null;
@@ -116,7 +126,11 @@ interface VaultContextValue {
   unlockWithPasskey: (passkeyId?: string) => Promise<void>;
   unlockWithWindowsHello: () => Promise<void>;
   forgetTrustedDevice: () => Promise<void>;
-  enrollPasskey: (passphrase: string, deviceName: string) => Promise<void>;
+  enrollPasskey: (passphrase: string, deviceName: string) => Promise<EnrollPasskeyResult>;
+  completePasskeyEnrollment: (
+    pending: PendingPasskeyEnrollment,
+    passphrase: string,
+  ) => Promise<void>;
   removePasskey: (passkeyId: string) => Promise<void>;
   unlockWithRawDek: (rawDek: Uint8Array, userProfile: UserSecurityProfileRow, hh: HouseholdRow) => Promise<void>;
   rotatePassphrase: (currentPassphrase: string, newPassphrase: string) => Promise<void>;
@@ -650,12 +664,19 @@ export function VaultProvider({
     [household, lastPassphraseUnlockAt, passkeys, profile, unlockWithRawDek],
   );
 
-  const enrollPasskey = useCallback(
-    async (passphrase: string, deviceName: string) => {
+  const finalizePrfEnrollmentWithPassphrase = useCallback(
+    async (args: {
+      passphrase: string;
+      deviceName: string;
+      credentialId: string;
+      prfSaltB64: string;
+      prfSaltBytes: Uint8Array;
+      prfOutput: Uint8Array;
+    }) => {
       if (!profile || !user) {
         throw new Error('Security profile is not loaded');
       }
-      const kek = await derivePassphraseKek(passphrase, profile.kdf_salt, {
+      const kek = await derivePassphraseKek(args.passphrase, profile.kdf_salt, {
         algorithm: profile.kdf_algorithm,
         memoryKiB: profile.kdf_memory_kib,
         iterations: profile.kdf_iterations,
@@ -668,21 +689,11 @@ export function VaultProvider({
       );
 
       try {
-        const prfSaltB64 = generateSaltBase64(32);
-        const prfSaltBytes = base64ToBytes(prfSaltB64);
-
-        const { credentialId, prfOutput } = await createPrfPasskeyCredential({
-          userId: user.id,
-          userEmail: user.email ?? user.id,
-          rpId: window.location.hostname,
-          prfSaltBytes,
-        });
-
-        const prfKek = await derivePrfKek(prfOutput, prfSaltBytes);
+        const prfKek = await derivePrfKek(args.prfOutput, args.prfSaltBytes);
         const wrappedDekPrf = await wrapDek(
           prfKek,
           rawDek,
-          aadForPrfDekWrap(user.id, credentialId),
+          aadForPrfDekWrap(user.id, args.credentialId),
         );
 
         const nowIso = new Date().toISOString();
@@ -690,9 +701,9 @@ export function VaultProvider({
         const { error } = await supabase.from('user_vault_passkeys').insert({
           id: crypto.randomUUID(),
           user_id: user.id,
-          credential_id: credentialId,
-          device_name: deviceName.trim() || 'My Device',
-          prf_salt: prfSaltB64,
+          credential_id: args.credentialId,
+          device_name: args.deviceName.trim() || 'My Device',
+          prf_salt: args.prfSaltB64,
           wrapped_dek_prf: wrappedDekPrf,
           last_used_at: nowIso,
         });
@@ -701,8 +712,14 @@ export function VaultProvider({
           throw new Error(error.message);
         }
 
+        // Enrollment just verified the Master Passphrase, so record the cadence timestamp
+        // so Face ID / Passkey unlock is immediately available on the next lock (critical for iOS PWA).
+        const nowMs = Date.now();
+        recordPassphraseUnlock(nowMs);
+        setLastPassphraseUnlockAt(nowMs);
+
         if (typeof window !== 'undefined') {
-          window.localStorage.setItem(STORAGE_KEY_LAST_PASSKEY, credentialId);
+          window.localStorage.setItem(STORAGE_KEY_LAST_PASSKEY, args.credentialId);
         }
         await refreshAccountState();
       } finally {
@@ -710,6 +727,76 @@ export function VaultProvider({
       }
     },
     [profile, refreshAccountState, user],
+  );
+
+  const enrollPasskey = useCallback(
+    async (passphrase: string, deviceName: string): Promise<EnrollPasskeyResult> => {
+      if (!profile || !user) {
+        throw new Error('Security profile is not loaded');
+      }
+      if (!passphrase.trim()) {
+        throw new Error('Enter your Master Passphrase first.');
+      }
+
+      // Call WebAuthn create() immediately (0ms after user tap) BEFORE running Argon2id,
+      // so iOS Safari / Home Screen PWA never expires the user gesture token.
+      const prfSaltB64 = generateSaltBase64(32);
+      const prfSaltBytes = base64ToBytes(prfSaltB64);
+
+      const firstStep = await beginPrfPasskeyCreation({
+        userId: user.id,
+        userEmail: user.email ?? user.id,
+        rpId: window.location.hostname,
+        prfSaltBytes,
+      });
+
+      if (firstStep.status === 'needs_assertion') {
+        return {
+          status: 'needs_confirmation',
+          pending: {
+            credentialId: firstStep.credentialId,
+            prfSaltB64,
+            deviceName,
+          },
+        };
+      }
+
+      await finalizePrfEnrollmentWithPassphrase({
+        passphrase,
+        deviceName,
+        credentialId: firstStep.credentialId,
+        prfSaltB64,
+        prfSaltBytes,
+        prfOutput: firstStep.prfOutput,
+      });
+      return { status: 'enrolled' };
+    },
+    [finalizePrfEnrollmentWithPassphrase, profile, user],
+  );
+
+  const completePasskeyEnrollment = useCallback(
+    async (pending: PendingPasskeyEnrollment, passphrase: string): Promise<void> => {
+      if (!profile || !user) {
+        throw new Error('Security profile is not loaded');
+      }
+      const prfSaltBytes = base64ToBytes(pending.prfSaltB64);
+      // Call WebAuthn get() immediately (0ms after Step 2 tap) for a fresh iOS gesture.
+      const prfOutput = await getPrfAssertion({
+        credentialId: pending.credentialId,
+        rpId: window.location.hostname,
+        prfSaltBytes,
+      });
+
+      await finalizePrfEnrollmentWithPassphrase({
+        passphrase,
+        deviceName: pending.deviceName,
+        credentialId: pending.credentialId,
+        prfSaltB64: pending.prfSaltB64,
+        prfSaltBytes,
+        prfOutput,
+      });
+    },
+    [finalizePrfEnrollmentWithPassphrase, profile, user],
   );
 
   const removePasskey = useCallback(
@@ -837,6 +924,7 @@ export function VaultProvider({
       unlockWithWindowsHello,
       forgetTrustedDevice,
       enrollPasskey,
+      completePasskeyEnrollment,
       removePasskey,
       unlockWithRawDek,
       rotatePassphrase,
@@ -846,6 +934,7 @@ export function VaultProvider({
     [
       dek,
       desktopTrustedReady,
+      completePasskeyEnrollment,
       enrollPasskey,
       forgetTrustedDevice,
       hmacKey,
