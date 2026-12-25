@@ -156,6 +156,54 @@ describe('Visit Auto-Matcher (service_date + normalized_provider)', () => {
     ).toBeNull();
   });
 
+  it('never merges two EOBs with distinct non-lineage claim_ids on the same service date', () => {
+    const existingClaim = makeEncounter({
+      id: 'enc-pt-claim',
+      service_date: '2026-10-21',
+      provider: 'CommonSpirit Health Billing',
+      claim_id: '2026296T0085100',
+      patient_responsibility: 91.67,
+    });
+
+    // Different claim ID on the same date must NOT match via sole_date_visit,
+    // date_and_amount, or date_and_provider.
+    expect(
+      findMatchingEncounter([existingClaim], {
+        serviceDate: '2026-10-21',
+        provider: 'CommonSpirit Health Billing',
+        amount: 91.67,
+        claimId: '2026303T0047900',
+      }),
+    ).toBeNull();
+
+    // Even a different claim ID with a different provider and amount must stay separate
+    expect(
+      findMatchingEncounter([existingClaim], {
+        serviceDate: '2026-10-21',
+        provider: 'Jason Norsen',
+        amount: 7.95,
+        claimId: '2026303T0047900',
+      }),
+    ).toBeNull();
+
+    // An inferred placeholder encounter WITH NO claim_id still matches the incoming EOB
+    const inferredNoClaim = makeEncounter({
+      id: 'enc-inferred-no-claim',
+      service_date: '2026-10-21',
+      provider: 'CommonSpirit Health',
+      service_description: `${INFERRED_RECEIPT_DESCRIPTION_PREFIX} (awaiting EOB)`,
+      claim_id: '',
+      patient_responsibility: 7.95,
+    });
+    const matchedInferred = findMatchingEncounter([existingClaim, inferredNoClaim], {
+      serviceDate: '2026-10-21',
+      provider: 'Jason Norsen',
+      amount: 7.95,
+      claimId: '2026303T0047900',
+    });
+    expect(matchedInferred?.encounter.id).toBe('enc-inferred-no-claim');
+  });
+
   it('merges an arriving EOB into an inferred receipt visit without creating a duplicate', () => {
     const inferred = makeEncounter({
       id: 'enc-receipt-only',

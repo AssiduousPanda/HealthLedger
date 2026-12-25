@@ -855,6 +855,21 @@ export async function updateEncryptedDocumentType(
   return { doc_type: newDocType, standardized_filename };
 }
 
+export async function updateEncryptedDocumentEncounterLink(
+  supabase: SupabaseClient,
+  householdId: string,
+  documentId: string,
+  encounterId: string | null,
+): Promise<void> {
+  const { error } = await supabase
+    .from('encrypted_documents')
+    .update({ encounter_id: encounterId })
+    .eq('id', documentId)
+    .eq('household_id', householdId);
+
+  if (error) throw new Error(error.message);
+}
+
 export async function deleteEncryptedDocument(
   supabase: SupabaseClient,
   householdId: string,

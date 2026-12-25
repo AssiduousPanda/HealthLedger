@@ -44,6 +44,7 @@ import {
   listDecryptedPayments,
   listPaymentAllocations,
   markEncounterPaidStandingRule,
+  updateEncryptedDocumentEncounterLink,
   updateEncryptedDocumentType,
   uploadEncryptedDocument,
   upsertEncryptedEncounter,
@@ -105,6 +106,7 @@ export default function EncountersPage() {
   const [allocations, setAllocations] = useState<PaymentAllocationRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [yearFilter, setYearFilter] = useState<string>('all');
   const [gradeFilter, setGradeFilter] = useState<string>('all');
@@ -131,6 +133,7 @@ export default function EncountersPage() {
   const [attachDocType, setAttachDocType] = useState<DocumentType>('eob');
   const [attachingDoc, setAttachingDoc] = useState(false);
   const [updatingDocId, setUpdatingDocId] = useState<string | null>(null);
+  const [moveTargetEncounterId, setMoveTargetEncounterId] = useState('');
 
   const [viewerLoading, setViewerLoading] = useState(false);
   const [viewerBytes, setViewerBytes] = useState<Uint8Array<ArrayBuffer> | null>(null);
@@ -272,6 +275,7 @@ export default function EncountersPage() {
   async function selectDetailDocument(doc: EncryptedDocument) {
     if (!dek) return;
     setDetailActiveDocId(doc.id);
+    setMoveTargetEncounterId('');
     setDetailPreviewLoading(true);
     setError(null);
     try {
@@ -366,6 +370,92 @@ export default function EncountersPage() {
       setError(err instanceof Error ? err.message : 'Failed to link payment to visit');
     } finally {
       setLinkingBusy(false);
+    }
+  }
+
+  async function handleUnlinkDocumentFromEncounter(
+    doc: EncryptedDocument,
+    currentEncounterId: string,
+  ) {
+    if (!household) return;
+    setUpdatingDocId(doc.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const supabase = getSupabaseBrowserClient();
+      await updateEncryptedDocumentEncounterLink(supabase, household.id, doc.id, null);
+      const remaining = (allDocsByEncounterId.get(currentEncounterId) ?? []).filter(
+        (d) => d.id !== doc.id,
+      );
+      setDocuments((prev) =>
+        prev.map((d) => (d.id === doc.id ? { ...d, encounter_id: null } : d)),
+      );
+      if (detailActiveDocId === doc.id) {
+        if (remaining.length > 0) {
+          void selectDetailDocument(remaining[0]);
+        } else {
+          setDetailActiveDocId(null);
+          setDetailPreviewBytes(null);
+          setDetailPreviewMime('');
+          setDetailPreviewTitle('');
+        }
+      }
+      setNotice(
+        `Unlinked "${doc.original_filename || doc.standardized_filename}" from this encounter. The encrypted file remains safe in Documents.`,
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to unlink document');
+    } finally {
+      setUpdatingDocId(null);
+    }
+  }
+
+  async function handleMoveDocumentToEncounter(
+    doc: EncryptedDocument,
+    currentEncounterId: string,
+    targetEncounterId: string,
+  ) {
+    if (!household || !targetEncounterId || targetEncounterId === currentEncounterId) return;
+    const targetEnc = encounters.find((e) => e.id === targetEncounterId);
+    setUpdatingDocId(doc.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const supabase = getSupabaseBrowserClient();
+      await updateEncryptedDocumentEncounterLink(
+        supabase,
+        household.id,
+        doc.id,
+        targetEncounterId,
+      );
+      const remaining = (allDocsByEncounterId.get(currentEncounterId) ?? []).filter(
+        (d) => d.id !== doc.id,
+      );
+      setDocuments((prev) =>
+        prev.map((d) => (d.id === doc.id ? { ...d, encounter_id: targetEncounterId } : d)),
+      );
+      setMoveTargetEncounterId('');
+      if (detailActiveDocId === doc.id) {
+        if (remaining.length > 0) {
+          void selectDetailDocument(remaining[0]);
+        } else {
+          setDetailActiveDocId(null);
+          setDetailPreviewBytes(null);
+          setDetailPreviewMime('');
+          setDetailPreviewTitle('');
+        }
+      }
+      setNotice(
+        targetEnc
+          ? `Moved "${doc.original_filename || doc.standardized_filename}" to ${targetEnc.provider} (${formatDate(targetEnc.service_date)}).`
+          : `Moved "${doc.original_filename || doc.standardized_filename}" to the selected encounter.`,
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to move document');
+    } finally {
+      setUpdatingDocId(null);
     }
   }
 
@@ -671,6 +761,20 @@ export default function EncountersPage() {
             </div>
           )}
 
+          {notice && (
+            <div className="flex items-center justify-between gap-3 border-b border-[#BBF7D0] bg-[#ECFDF5] px-4 py-2.5 text-sm text-[#0F5132] sm:px-7">
+              <span>{notice}</span>
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                className="text-[#0F5132] hover:opacity-75"
+                aria-label="Dismiss notice"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
           <div className="flex-1">
             {loading ? (
               <div className="px-4 py-6 text-sm text-[#475569] sm:px-7">
@@ -784,6 +888,20 @@ export default function EncountersPage() {
             {error && (
               <div className="border-b border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-sm text-[#B91C1C] sm:px-7">
                 {error}
+              </div>
+            )}
+
+            {notice && (
+              <div className="flex items-center justify-between gap-3 border-b border-[#BBF7D0] bg-[#ECFDF5] px-4 py-2.5 text-sm text-[#0F5132] sm:px-7">
+                <span>{notice}</span>
+                <button
+                  type="button"
+                  onClick={() => setNotice(null)}
+                  className="text-[#0F5132] hover:opacity-75"
+                  aria-label="Dismiss notice"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
             )}
 
@@ -1093,6 +1211,7 @@ export default function EncountersPage() {
                     <div className="flex flex-wrap gap-1.5">
                       {linked.map((doc) => {
                         const active = doc.id === detailActiveDocId;
+                        const isDirectEncounterLink = doc.encounter_id === liveEncounter.id;
                         return (
                           <div key={doc.id} className="inline-flex items-center gap-1">
                             <button
@@ -1115,6 +1234,20 @@ export default function EncountersPage() {
                             >
                               <Download className="h-3 w-3" />
                             </button>
+                            {isDirectEncounterLink && (
+                              <button
+                                type="button"
+                                disabled={updatingDocId === doc.id}
+                                onClick={() =>
+                                  void handleUnlinkDocumentFromEncounter(doc, liveEncounter.id)
+                                }
+                                title="Unlink from this encounter (keeps encrypted file in Documents)"
+                                aria-label={`Unlink ${doc.original_filename || doc.standardized_filename}`}
+                                className="rounded border border-[#E2E6EC] p-1 text-[#475569] hover:border-[#FECACA] hover:bg-[#FEF2F2] hover:text-[#B91C1C] disabled:opacity-50"
+                              >
+                                <Unlink className="h-3 w-3" />
+                              </button>
+                            )}
                           </div>
                         );
                       })}
@@ -1122,40 +1255,107 @@ export default function EncountersPage() {
                   )}
 
                   {activeDetailDoc && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E6EC] bg-[#F7F8F9] px-3 py-2 text-xs">
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate font-medium text-[#0F172A]">
-                          {activeDetailDoc.original_filename || activeDetailDoc.standardized_filename}
-                        </p>
-                        {activeDetailDoc.doc_type === 'payment_proof' &&
-                          linkedPayments.length === 0 && (
-                            <p className="mt-0.5 text-[11px] text-[#92400E]">
-                              Tip: Link or record an out-of-pocket payment on the left to move this
-                              visit into your HSA bank.
+                    <div className="space-y-2 rounded-lg border border-[#E2E6EC] bg-[#F7F8F9] px-3 py-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-medium text-[#0F172A]">
+                            {activeDetailDoc.original_filename ||
+                              activeDetailDoc.standardized_filename}
+                          </p>
+                          {activeDetailDoc.payment_id && !activeDetailDoc.encounter_id && (
+                            <p className="mt-0.5 text-[11px] text-[#475569]">
+                              Attached via a linked payment on the left. Unlink that payment to
+                              remove this receipt from this visit.
                             </p>
                           )}
+                          {activeDetailDoc.doc_type === 'payment_proof' &&
+                            linkedPayments.length === 0 && (
+                              <p className="mt-0.5 text-[11px] text-[#92400E]">
+                                Tip: Link or record an out-of-pocket payment on the left to move
+                                this visit into your HSA bank.
+                              </p>
+                            )}
+                        </div>
+                        <label className="flex items-center gap-1.5 whitespace-nowrap text-[#475569]">
+                          <span>Document type:</span>
+                          <select
+                            value={activeDetailDoc.doc_type}
+                            disabled={updatingDocId === activeDetailDoc.id}
+                            onChange={(e) =>
+                              void handleChangeDocumentType(
+                                activeDetailDoc,
+                                e.target.value as DocumentType,
+                              )
+                            }
+                            aria-label="Document type for selected file"
+                            className="rounded border border-[#E2E6EC] bg-white px-2 py-1 text-xs font-medium text-[#0F172A] disabled:opacity-50"
+                          >
+                            {Object.entries(DOC_TYPE_LABELS).map(([k, label]) => (
+                              <option key={k} value={k}>
+                                {label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
                       </div>
-                      <label className="flex items-center gap-1.5 whitespace-nowrap text-[#475569]">
-                        <span>Document type:</span>
-                        <select
-                          value={activeDetailDoc.doc_type}
-                          disabled={updatingDocId === activeDetailDoc.id}
-                          onChange={(e) =>
-                            void handleChangeDocumentType(
-                              activeDetailDoc,
-                              e.target.value as DocumentType,
-                            )
-                          }
-                          aria-label="Document type for selected file"
-                          className="rounded border border-[#E2E6EC] bg-white px-2 py-1 text-xs font-medium text-[#0F172A] disabled:opacity-50"
-                        >
-                          {Object.entries(DOC_TYPE_LABELS).map(([k, label]) => (
-                            <option key={k} value={k}>
-                              {label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
+
+                      {activeDetailDoc.encounter_id === liveEncounter.id && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E6EC] pt-2">
+                          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                            <span className="whitespace-nowrap text-[#475569]">
+                              Move to visit:
+                            </span>
+                            <select
+                              value={moveTargetEncounterId}
+                              disabled={updatingDocId === activeDetailDoc.id}
+                              onChange={(e) => setMoveTargetEncounterId(e.target.value)}
+                              aria-label="Move selected document to another encounter"
+                              className="min-w-0 flex-1 rounded border border-[#E2E6EC] bg-white px-2 py-1 text-xs text-[#0F172A] disabled:opacity-50"
+                            >
+                              <option value="">Choose encounter...</option>
+                              {encounters
+                                .filter((enc) => enc.id !== liveEncounter.id)
+                                .map((enc) => (
+                                  <option key={enc.id} value={enc.id}>
+                                    {enc.service_date} · {enc.provider}
+                                    {enc.claim_id ? ` · #${enc.claim_id}` : ''} (
+                                    {formatCurrency(enc.patient_responsibility)})
+                                  </option>
+                                ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={
+                                !moveTargetEncounterId || updatingDocId === activeDetailDoc.id
+                              }
+                              onClick={() =>
+                                void handleMoveDocumentToEncounter(
+                                  activeDetailDoc,
+                                  liveEncounter.id,
+                                  moveTargetEncounterId,
+                                )
+                              }
+                              className="whitespace-nowrap rounded border border-[#E2E6EC] bg-white px-2.5 py-1 text-xs font-medium text-[#0F172A] hover:bg-[#EEF1F4] disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              Move
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={updatingDocId === activeDetailDoc.id}
+                            onClick={() =>
+                              void handleUnlinkDocumentFromEncounter(
+                                activeDetailDoc,
+                                liveEncounter.id,
+                              )
+                            }
+                            className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-[#FECACA] bg-white px-2.5 py-1 text-xs font-medium text-[#B91C1C] hover:bg-[#FEF2F2] disabled:opacity-50"
+                          >
+                            <Unlink className="h-3 w-3" />
+                            Unlink
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
 

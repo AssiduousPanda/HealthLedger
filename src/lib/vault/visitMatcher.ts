@@ -218,8 +218,16 @@ export function findMatchingEncounter(
     Number.isFinite(target.amount) &&
     target.amount > 0;
 
+  // Guard: If the incoming document carries a claim_id and did NOT match an encounter
+  // via exact claim_id (step 1) or claim_lineage (step 1b), never merge it into an
+  // existing encounter that already has a different, non-lineage claim_id.
+  // Encounters without a claim_id (e.g., inferred receipt placeholders) remain eligible.
+  const compatiblePool = targetClaim
+    ? pool.filter((enc) => !enc.claim_id || !enc.claim_id.trim())
+    : pool;
+
   if (target.serviceDate) {
-    const sameDate = pool.filter((enc) => enc.service_date === target.serviceDate);
+    const sameDate = compatiblePool.filter((enc) => enc.service_date === target.serviceDate);
     if (sameDate.length > 0) {
       // Check if an exact unique dollar match exists on sameDate when target is a generic facility/billing entity
       const exactAmtMatches = hasValidAmount
