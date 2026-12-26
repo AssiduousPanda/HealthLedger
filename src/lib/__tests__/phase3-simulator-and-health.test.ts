@@ -12,10 +12,19 @@ import {
   simulatePlanAnnualCost,
 } from '@/lib/simulator/planSimulator';
 import {
+  computeMetricSeriesAnalysis,
+  computeVitalsSnapshot,
+} from '@/lib/health/metricAnalytics';
+import { computeWeightBmiBands } from '@/lib/health/metricRanges';
+import {
   createEncryptedMetricsBatch,
   listDecryptedMetrics,
 } from '@/lib/vault/phase3Records';
-import type { InsurancePlanRow, LongitudinalMetricRow } from '@/types/database';
+import type {
+  InsurancePlanRow,
+  LongitudinalMetric,
+  LongitudinalMetricRow,
+} from '@/types/database';
 
 afterEach(() => {
   resetRateLimitsForTesting();
@@ -578,5 +587,97 @@ describe('Longitudinal Metrics Bulk Upsert & Pagination', () => {
       [0, 999],
       [1000, 1999],
     ]);
+  });
+});
+
+describe('Health Analytics & Clinical Ranges', () => {
+  it('computes BMI and healthy/overweight weight bounds from height', () => {
+    // 5'10" (70 in), 160 lb -> BMI ~23.0 (Healthy)
+    const bmi = computeWeightBmiBands(160, 'lb', 70);
+    expect(bmi.bmi).toBe(23);
+    expect(bmi.bmiCategory).toBe('Healthy');
+    expect(bmi.healthyLow).toBeGreaterThan(125);
+    expect(bmi.healthyHigh).toBeLessThan(178);
+    expect(bmi.overweightHigh).toBeGreaterThan(205);
+  });
+
+  it('computes 30-day rolling baseline and downsamples multi-year series to monthly buckets', () => {
+    const start = new Date('2023-01-01T00:00:00Z');
+    const metrics: LongitudinalMetric[] = Array.from({ length: 600 }, (_, i) => {
+      const d = new Date(start.getTime() + i * 86400000);
+      return {
+        id: `m-${i}`,
+        household_id: 'hh-1',
+        user_id: 'u-1',
+        recorded_date: d.toISOString().slice(0, 10),
+        source: 'apple_health_vitals',
+        category: 'vitals',
+        encounter_id: null,
+        created_at: d.toISOString(),
+        metric_name: 'Resting Heart Rate',
+        metric_value: i === 599 ? 74 : 58 + (i % 5),
+        unit: 'bpm',
+        ref_low: null,
+        ref_high: null,
+      };
+    });
+
+    const analysis = computeMetricSeriesAnalysis(metrics, 'ALL', {
+      heightInches: null,
+      customRanges: {},
+    });
+    expect(analysis).not.toBeNull();
+    expect(analysis!.granularity).toBe('monthly');
+    expect(analysis!.points.length).toBeLessThan(30);
+    expect(analysis!.latestValue).toBe(74);
+    expect(analysis!.baselineMean30d).toBeCloseTo(60.5, 0);
+    expect(analysis!.inRangePct).toBe(100);
+  });
+
+  it('detects correlated multi-metric shifts when 2+ metrics diverge from baseline', () => {
+    const baseMetrics: LongitudinalMetric[] = [];
+    for (let i = 0; i < 30; i++) {
+      const date = `2026-11-${String(i + 1).padStart(2, '0')}`;
+      baseMetrics.push(
+        {
+          id: `rhr-${i}`,
+          household_id: 'hh-1',
+          user_id: 'u-1',
+          recorded_date: date,
+          source: 'apple_health_vitals',
+          category: 'vitals',
+          encounter_id: null,
+          created_at: date,
+          metric_name: 'Resting Heart Rate',
+          metric_value: i === 29 ? 88 : 56 + (i % 2),
+          unit: 'bpm',
+          ref_low: null,
+          ref_high: null,
+        },
+        {
+          id: `hrv-${i}`,
+          household_id: 'hh-1',
+          user_id: 'u-1',
+          recorded_date: date,
+          source: 'apple_health_vitals',
+          category: 'vitals',
+          encounter_id: null,
+          created_at: date,
+          metric_name: 'HRV',
+          metric_value: i === 29 ? 18 : 55 + (i % 3),
+          unit: 'ms',
+          ref_low: null,
+          ref_high: null,
+        },
+      );
+    }
+
+    const snapshot = computeVitalsSnapshot(baseMetrics, {
+      heightInches: null,
+      customRanges: {},
+    });
+    expect(snapshot.cards).toHaveLength(2);
+    expect(snapshot.hasCorrelatedShift).toBe(true);
+    expect(snapshot.outlierCards).toHaveLength(2);
   });
 });

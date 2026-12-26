@@ -1,11 +1,41 @@
 import { NextResponse } from 'next/server';
-import { validateSafeFhirUrl } from '@/lib/fhir/ssrf';
+import { assertSafeFhirDns, validateSafeFhirUrl } from '@/lib/fhir/ssrf';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 
 export const dynamic = 'force-dynamic';
 
 const SAFE_RESOURCE_PATH_REGEX =
   /^(ExplanationOfBenefit|Encounter|Observation|Patient)(\?[^#]*)?$/;
+const FHIR_FETCH_TIMEOUT_MS = 15_000;
+const MAX_SAFE_REDIRECTS = 2;
+
+async function safeFhirFetch(rawUrl: string, init: RequestInit): Promise<Response> {
+  let currentUrl = validateSafeFhirUrl(rawUrl);
+  await assertSafeFhirDns(currentUrl);
+
+  for (let hop = 0; hop <= MAX_SAFE_REDIRECTS; hop++) {
+    const resp = await fetch(currentUrl.toString(), {
+      ...init,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(FHIR_FETCH_TIMEOUT_MS),
+    });
+
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers.get('location');
+      if (!location || hop === MAX_SAFE_REDIRECTS) {
+        throw new Error('FHIR endpoint returned an unsafe or excessive redirect');
+      }
+      const nextUrl = new URL(location, currentUrl);
+      currentUrl = validateSafeFhirUrl(nextUrl.toString());
+      await assertSafeFhirDns(currentUrl);
+      continue;
+    }
+
+    return resp;
+  }
+
+  throw new Error('FHIR endpoint redirect limit exceeded');
+}
 
 function extractCapabilityEndpoints(capability: Record<string, unknown>): {
   authorization_endpoint?: string;
@@ -71,7 +101,7 @@ export async function POST(request: Request) {
 
     const base = baseUrl.toString().replace(/\/+$/, '');
     try {
-      const smartResp = await fetch(`${base}/.well-known/smart-configuration`, {
+      const smartResp = await safeFhirFetch(`${base}/.well-known/smart-configuration`, {
         headers: { Accept: 'application/json' },
       });
       if (smartResp.ok) {
@@ -89,7 +119,7 @@ export async function POST(request: Request) {
         }
       }
 
-      const metaResp = await fetch(`${base}/metadata`, {
+      const metaResp = await safeFhirFetch(`${base}/metadata`, {
         headers: { Accept: 'application/fhir+json, application/json' },
       });
       if (!metaResp.ok) {
@@ -143,7 +173,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Unsupported grant_type' }, { status: 400 });
     }
 
-    const resp = await fetch(tokenUrl.toString(), {
+    const resp = await safeFhirFetch(tokenUrl.toString(), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -190,7 +220,7 @@ export async function POST(request: Request) {
     }
 
     const target = `${baseUrl.toString().replace(/\/+$/, '')}/${resourcePath}`;
-    const resp = await fetch(target, {
+    const resp = await safeFhirFetch(target, {
       headers: {
         Authorization: `Bearer ${accessToken}`,
         Accept: 'application/fhir+json, application/json',

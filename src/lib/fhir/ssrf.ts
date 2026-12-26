@@ -1,3 +1,6 @@
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
+
 const BLOCKED_HOSTNAMES = new Set([
   'localhost',
   'localhost.localdomain',
@@ -66,4 +69,35 @@ export function validateSafeFhirUrl(rawUrl: string): URL {
   }
 
   return parsed;
+}
+
+/**
+ * Resolves DNS for a validated FHIR URL and rejects any domain that resolves
+ * to a loopback, RFC1918, CGNAT, link-local, or ULA IP address (mitigates DNS rebinding).
+ */
+export async function assertSafeFhirDns(parsed: URL): Promise<void> {
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (isIP(host)) {
+    if (isPrivateIpv4(host) || isBlockedIpv6(host)) {
+      throw new Error('FHIR URL IP address is blocked by SSRF policy');
+    }
+    return;
+  }
+
+  let records: Array<{ address: string; family: number }>;
+  try {
+    records = await lookup(host, { all: true });
+  } catch {
+    throw new Error('Could not resolve FHIR endpoint hostname');
+  }
+
+  if (!records || records.length === 0) {
+    throw new Error('FHIR endpoint hostname resolved to no addresses');
+  }
+
+  for (const rec of records) {
+    if (isPrivateIpv4(rec.address) || isBlockedIpv6(rec.address)) {
+      throw new Error('FHIR endpoint resolved to a private or reserved IP address');
+    }
+  }
 }

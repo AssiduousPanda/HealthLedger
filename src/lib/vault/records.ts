@@ -38,6 +38,27 @@ export interface VaultCryptoContext {
   hmacKey: CryptoKey;
 }
 
+const VAULT_PAGE_SIZE = 1000;
+
+async function fetchAllPages<T>(
+  fetchPage: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+): Promise<T[]> {
+  const results: T[] = [];
+  let offset = 0;
+
+  while (true) {
+    const { data, error } = await fetchPage(offset, offset + VAULT_PAGE_SIZE - 1);
+    if (error) throw new Error(error.message);
+    const rows = data ?? [];
+    if (rows.length === 0) break;
+    results.push(...rows);
+    if (rows.length < VAULT_PAGE_SIZE) break;
+    offset += rows.length;
+  }
+
+  return results;
+}
+
 export interface UpsertEncounterInput {
   id?: string;
   plan_year: number;
@@ -148,27 +169,31 @@ export async function listDecryptedEncounters(
   supabase: SupabaseClient,
   ctx: VaultCryptoContext,
 ): Promise<ClinicalEncounter[]> {
-  const [encRes, subRes] = await Promise.all([
-    supabase
-      .from('clinical_encounters')
-      .select('*')
-      .eq('household_id', ctx.householdId)
-      .order('service_date', { ascending: false }),
-    supabase
-      .from('v_encounter_substantiation')
-      .select('*')
-      .eq('household_id', ctx.householdId),
+  const [rows, subRows] = await Promise.all([
+    fetchAllPages<ClinicalEncounterRow>((from, to) =>
+      supabase
+        .from('clinical_encounters')
+        .select('*')
+        .eq('household_id', ctx.householdId)
+        .order('service_date', { ascending: false })
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPages<EncounterSubstantiationRow>((from, to) =>
+      supabase
+        .from('v_encounter_substantiation')
+        .select('*')
+        .eq('household_id', ctx.householdId)
+        .order('encounter_id', { ascending: true })
+        .range(from, to),
+    ),
   ]);
 
-  if (encRes.error) throw new Error(encRes.error.message);
-  if (subRes.error) throw new Error(subRes.error.message);
-
   const subMap = new Map<string, EncounterSubstantiationRow>();
-  for (const s of (subRes.data ?? []) as EncounterSubstantiationRow[]) {
+  for (const s of subRows) {
     subMap.set(s.encounter_id, s);
   }
 
-  const rows = (encRes.data ?? []) as ClinicalEncounterRow[];
   return Promise.all(
     rows.map((row) => {
       const sub: EncounterSubstantiationRow = subMap.get(row.id) ?? {
@@ -355,14 +380,15 @@ export async function listDecryptedPayments(
   supabase: SupabaseClient,
   ctx: VaultCryptoContext,
 ): Promise<PaymentTransaction[]> {
-  const { data, error } = await supabase
-    .from('payment_transactions')
-    .select('*')
-    .eq('household_id', ctx.householdId)
-    .order('payment_date', { ascending: false });
-
-  if (error) throw new Error(error.message);
-  const rows = (data ?? []) as PaymentTransactionRow[];
+  const rows = await fetchAllPages<PaymentTransactionRow>((from, to) =>
+    supabase
+      .from('payment_transactions')
+      .select('*')
+      .eq('household_id', ctx.householdId)
+      .order('payment_date', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
 
   return Promise.all(
     rows.map(async (row) => {
@@ -457,12 +483,15 @@ export async function listPaymentAllocations(
   supabase: SupabaseClient,
   householdId: string,
 ): Promise<PaymentAllocationRow[]> {
-  const { data, error } = await supabase
-    .from('payment_allocations')
-    .select('*')
-    .eq('household_id', householdId);
-  if (error) throw new Error(error.message);
-  return ((data ?? []) as PaymentAllocationRow[]).map((a) => ({
+  const rows = await fetchAllPages<PaymentAllocationRow>((from, to) =>
+    supabase
+      .from('payment_allocations')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  return rows.map((a) => ({
     ...a,
     allocated_amount: Number(a.allocated_amount),
   }));
@@ -703,14 +732,15 @@ export async function listDecryptedDocuments(
   supabase: SupabaseClient,
   ctx: VaultCryptoContext,
 ): Promise<EncryptedDocument[]> {
-  const { data, error } = await supabase
-    .from('encrypted_documents')
-    .select('*')
-    .eq('household_id', ctx.householdId)
-    .order('created_at', { ascending: false });
-
-  if (error) throw new Error(error.message);
-  const rows = (data ?? []) as EncryptedDocumentRow[];
+  const rows = await fetchAllPages<EncryptedDocumentRow>((from, to) =>
+    supabase
+      .from('encrypted_documents')
+      .select('*')
+      .eq('household_id', ctx.householdId)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
 
   return Promise.all(
     rows.map(async (row) => ({

@@ -13,6 +13,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { MetricTrendChart } from '@/components/charts/MetricTrendChart';
+import { VitalsSnapshotGrid } from '@/components/charts/VitalsSnapshotGrid';
 import { AppShell } from '@/components/layout/AppShell';
 import { useVault } from '@/components/vault/VaultProvider';
 import { generateHealthInsightWithOllama } from '@/lib/ai/ollama';
@@ -22,6 +23,12 @@ import {
   parseAppleHealthExportFile,
   type AppleHealthParseSummary,
 } from '@/lib/health/appleHealthExport';
+import { computeVitalsSnapshot } from '@/lib/health/metricAnalytics';
+import {
+  loadHealthProfilePreferences,
+  saveHealthProfilePreferences,
+  type HealthProfilePreferences,
+} from '@/lib/health/metricRanges';
 import { formatDate } from '@/lib/format';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import {
@@ -66,6 +73,13 @@ export default function HealthInsightsPage() {
   );
 
   const [selectedMetricName, setSelectedMetricName] = useState<string>('');
+  const [healthPrefs, setHealthPrefs] = useState<HealthProfilePreferences>(() =>
+    loadHealthProfilePreferences(),
+  );
+
+  function handleSaveHealthPrefs(next: HealthProfilePreferences) {
+    setHealthPrefs(saveHealthProfilePreferences(next));
+  }
 
   // Manual metric entry
   const [mDate, setMDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -252,6 +266,11 @@ export default function HealthInsightsPage() {
     }
   }
 
+  const vitalsSummary = useMemo(
+    () => computeVitalsSnapshot(metrics, healthPrefs),
+    [healthPrefs, metrics],
+  );
+
   const metricNames = useMemo(() => {
     const set = new Set(metrics.map((m) => m.metric_name));
     return Array.from(set).sort();
@@ -379,6 +398,31 @@ export default function HealthInsightsPage() {
           </div>
         )}
 
+        {/* Vitals Snapshot Grid + Correlated Shift Status */}
+        {!loading && vitalsSummary.cards.length > 0 && (
+          <section className="space-y-3">
+            {vitalsSummary.hasCorrelatedShift && (
+              <div
+                className="rounded-xl border px-4 py-3 text-sm"
+                style={{
+                  backgroundColor: 'var(--status-amber-bg)',
+                  borderColor: 'var(--status-amber-border)',
+                  color: 'var(--status-amber)',
+                }}
+              >
+                <strong>Multi-metric shift detected:</strong>{' '}
+                {vitalsSummary.outlierCards.map((c) => c.metricName).join(', ')} are
+                currently outside their 30-day personal baseline or healthy range.
+              </div>
+            )}
+            <VitalsSnapshotGrid
+              cards={vitalsSummary.cards}
+              selectedMetricName={selectedMetricName}
+              onSelectMetric={setSelectedMetricName}
+            />
+          </section>
+        )}
+
         {/* Trend Chart + Metric Selector */}
         <section className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -390,7 +434,7 @@ export default function HealthInsightsPage() {
               <select
                 value={selectedMetricName}
                 onChange={(e) => setSelectedMetricName(e.target.value)}
-                className="rounded-lg border border-[#E2E6EC] bg-white px-3 py-2 text-sm"
+                className="rounded-lg border border-[#E2E6EC] bg-white px-3 py-2 text-sm text-[#0F172A]"
               >
                 {metricNames.map((name) => (
                   <option key={name} value={name}>
@@ -409,6 +453,8 @@ export default function HealthInsightsPage() {
             <MetricTrendChart
               title={selectedMetricName || 'Health Metrics'}
               metrics={chartMetrics}
+              prefs={healthPrefs}
+              onSavePrefs={handleSaveHealthPrefs}
             />
           )}
         </section>

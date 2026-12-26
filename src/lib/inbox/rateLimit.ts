@@ -5,6 +5,18 @@ export interface RateLimitResult {
 }
 
 const buckets = new Map<string, number[]>();
+const PRUNE_THRESHOLD = 500;
+
+function pruneExpiredBuckets(cutoff: number): void {
+  for (const [k, timestamps] of buckets.entries()) {
+    const active = timestamps.filter((ts) => ts > cutoff);
+    if (active.length === 0) {
+      buckets.delete(k);
+    } else if (active.length !== timestamps.length) {
+      buckets.set(k, active);
+    }
+  }
+}
 
 export function checkRateLimit(
   key: string,
@@ -13,6 +25,9 @@ export function checkRateLimit(
   nowMs: number = Date.now(),
 ): RateLimitResult {
   const cutoff = nowMs - windowMs;
+  if (buckets.size > PRUNE_THRESHOLD) {
+    pruneExpiredBuckets(cutoff);
+  }
   const existing = buckets.get(key) ?? [];
   const active = existing.filter((ts) => ts > cutoff);
 

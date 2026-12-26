@@ -8,7 +8,7 @@ import {
   mapFhirObservationToMetric,
 } from '@/lib/fhir/mappers';
 import { buildSmartAuthorizeUrl, generatePkcePair } from '@/lib/fhir/smartAuth';
-import { validateSafeFhirUrl } from '@/lib/fhir/ssrf';
+import { assertSafeFhirDns, validateSafeFhirUrl } from '@/lib/fhir/ssrf';
 import { decodePortalTokenPayload, encodePortalTokenPayload } from '@/lib/vault/phase4Records';
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -33,6 +33,14 @@ describe('FHIR SSRF Protection', () => {
     expect(() => validateSafeFhirUrl('https://169.254.169.254/latest/meta-data')).toThrow();
     expect(() => validateSafeFhirUrl('https://[::1]/fhir')).toThrow();
     expect(() => validateSafeFhirUrl('https://user:pass@fhir.example.com/r4')).toThrow();
+  });
+
+  it('rejects private/loopback IP literals and unresolvable hostnames in assertSafeFhirDns', async () => {
+    await expect(assertSafeFhirDns(new URL('https://127.0.0.1/fhir'))).rejects.toThrow(/blocked/i);
+    await expect(assertSafeFhirDns(new URL('https://169.254.169.254/fhir'))).rejects.toThrow(/blocked/i);
+    await expect(
+      assertSafeFhirDns(new URL('https://nonexistent.invalid.healthledger.test/fhir')),
+    ).rejects.toThrow();
   });
 });
 
