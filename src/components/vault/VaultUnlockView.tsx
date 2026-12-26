@@ -167,7 +167,8 @@ export function VaultUnlockView() {
           </div>
         )}
 
-        {webAuthnReady &&
+        {!isDesktopApp &&
+          webAuthnReady &&
           passkeys.length > 0 &&
           !(lockPolicy.passphraseCadenceDays > 0 && passphraseCadenceStatus.passphraseRequired) && (
           <div className="mt-4 space-y-2.5 rounded-lg border border-[#BBF7D0] bg-[#ECFDF5] p-3.5">

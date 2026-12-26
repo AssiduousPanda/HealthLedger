@@ -1,12 +1,27 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Activity, HeartPulse, Plus, Sparkles, Trash2 } from 'lucide-react';
+import {
+  Activity,
+  Check,
+  Copy,
+  FileUp,
+  HeartPulse,
+  KeyRound,
+  Plus,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
 import { MetricTrendChart } from '@/components/charts/MetricTrendChart';
 import { AppShell } from '@/components/layout/AppShell';
 import { useVault } from '@/components/vault/VaultProvider';
 import { generateHealthInsightWithOllama } from '@/lib/ai/ollama';
 import { loadLocalAiSettings } from '@/lib/ai/settings';
+import { generateInboxApiToken } from '@/lib/crypto/rsa';
+import {
+  parseAppleHealthExportFile,
+  type AppleHealthParseSummary,
+} from '@/lib/health/appleHealthExport';
 import { formatDate } from '@/lib/format';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import {
@@ -27,7 +42,7 @@ import type {
 } from '@/types/database';
 
 export default function HealthInsightsPage() {
-  const { household, user, dek, hmacKey } = useVault();
+  const { household, user, profile, dek, hmacKey, refreshAccountState } = useVault();
   const [metrics, setMetrics] = useState<LongitudinalMetric[]>([]);
   const [encounters, setEncounters] = useState<ClinicalEncounter[]>([]);
   const [insights, setInsights] = useState<LocalAiInsight[]>([]);
@@ -35,7 +50,19 @@ export default function HealthInsightsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [originUrl, setOriginUrl] = useState('https://your-vercel-domain.vercel.app');
+  const [originUrl, setOriginUrl] = useState('https://healthledger-vault.vercel.app');
+  const [tokenBusy, setTokenBusy] = useState(false);
+  const [newApiToken, setNewApiToken] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'url' | 'token' | null>(null);
+
+  // Apple Health export.zip / export.xml backfill state
+  const [hkLookbackYears, setHkLookbackYears] = useState<'1' | '2' | '5' | 'all'>('2');
+  const [hkParsing, setHkParsing] = useState(false);
+  const [hkPreview, setHkPreview] = useState<AppleHealthParseSummary | null>(null);
+  const [hkImporting, setHkImporting] = useState(false);
+  const [hkImportProgress, setHkImportProgress] = useState<{ done: number; total: number } | null>(
+    null,
+  );
 
   const [selectedMetricName, setSelectedMetricName] = useState<string>('');
 
@@ -85,11 +112,133 @@ export default function HealthInsightsPage() {
 
   useEffect(() => {
     const id = setTimeout(() => {
-      setOriginUrl(window.location.origin);
+      const host = window.location.hostname;
+      const isLocal = host === 'localhost' || host === '127.0.0.1';
+      const canonicalPublic =
+        process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/+$/, '') ||
+        'https://healthledger-vault.vercel.app';
+      setOriginUrl(isLocal ? canonicalPublic : window.location.origin);
       void loadData();
     }, 0);
     return () => clearTimeout(id);
   }, [loadData]);
+
+  async function handleGenerateHealthKitToken() {
+    if (!user) return;
+    setTokenBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const { token, tokenHash } = await generateInboxApiToken();
+      const supabase = getSupabaseBrowserClient();
+      const { error: updErr } = await supabase
+        .from('user_security_profile')
+        .update({
+          inbox_api_token_hash: tokenHash,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('user_id', user.id);
+      if (updErr) throw new Error(updErr.message);
+      setNewApiToken(token);
+      await refreshAccountState();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to generate HealthKit API token');
+    } finally {
+      setTokenBusy(false);
+    }
+  }
+
+  function handleCopyText(text: string, which: 'url' | 'token') {
+    void navigator.clipboard.writeText(text);
+    setCopiedKey(which);
+    setTimeout(() => setCopiedKey((prev) => (prev === which ? null : prev)), 2000);
+  }
+
+  const existingMetricKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of metrics) {
+      set.add(`${m.metric_name}|${m.recorded_date.slice(0, 10)}`);
+    }
+    return set;
+  }, [metrics]);
+
+  const hkNewMetricsToImport = useMemo(() => {
+    if (!hkPreview) return [];
+    return hkPreview.metrics.filter(
+      (m) => !existingMetricKeys.has(`${m.metric_name}|${m.recorded_date}`),
+    );
+  }, [existingMetricKeys, hkPreview]);
+
+  async function handleSelectAppleHealthFile(file: File | null) {
+    if (!file) return;
+    setHkParsing(true);
+    setHkPreview(null);
+    setError(null);
+    setNotice(null);
+    try {
+      let sinceDate: string | null = null;
+      if (hkLookbackYears !== 'all') {
+        const d = new Date();
+        d.setFullYear(d.getFullYear() - Number(hkLookbackYears));
+        sinceDate = d.toISOString().slice(0, 10);
+      }
+      const parsed = await parseAppleHealthExportFile(file, { sinceDate });
+      if (parsed.metrics.length === 0) {
+        setError(
+          'No supported HealthKit vitals or workouts were found in that file for the selected timeframe.',
+        );
+      } else {
+        setHkPreview(parsed);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to parse Apple Health export');
+    } finally {
+      setHkParsing(false);
+    }
+  }
+
+  async function handleCommitAppleHealthImport() {
+    if (!household || !user || !dek || hkNewMetricsToImport.length === 0) return;
+    setHkImporting(true);
+    setError(null);
+    setNotice(null);
+    const total = hkNewMetricsToImport.length;
+    setHkImportProgress({ done: 0, total });
+    try {
+      const supabase = getSupabaseBrowserClient();
+      const BATCH_SIZE = 15;
+      let done = 0;
+      for (let i = 0; i < total; i += BATCH_SIZE) {
+        const slice = hkNewMetricsToImport.slice(i, i + BATCH_SIZE);
+        await Promise.all(
+          slice.map((m) =>
+            createEncryptedMetric(supabase, household.id, user.id, dek, {
+              recorded_date: m.recorded_date,
+              source: m.source,
+              category: m.category,
+              metric_name: m.metric_name,
+              metric_value: m.metric_value,
+              unit: m.unit,
+              ref_low: null,
+              ref_high: null,
+            }),
+          ),
+        );
+        done += slice.length;
+        setHkImportProgress({ done, total });
+      }
+      setHkPreview(null);
+      setNotice(
+        `Encrypted and imported ${total} daily Apple Health metrics into your vault.`,
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to import Apple Health metrics');
+    } finally {
+      setHkImporting(false);
+      setHkImportProgress(null);
+    }
+  }
 
   const metricNames = useMemo(() => {
     const set = new Set(metrics.map((m) => m.metric_name));
@@ -352,17 +501,215 @@ export default function HealthInsightsPage() {
             </button>
           </form>
 
-          <div className="rounded-xl border border-[#E2E6EC] bg-white p-6 space-y-3 text-sm">
-            <h3 className="text-base font-semibold text-[#0F172A]">
-              Apple HealthKit Shortcut sync
-            </h3>
-            <p className="text-[#475569]">
-              Use your inbox Bearer token (<code className="rounded bg-[#EEF1F4] px-1">hl_inbox_...</code>{' '}
-              from the Inbox page) to POST HealthKit samples (VO2Max, Resting HR, HRV, Workouts) to:
-            </p>
-            <code className="block rounded-lg bg-[#EEF1F4] px-3 py-2 font-mono text-xs text-[#0F172A]">
-              POST {originUrl}/api/inbox/healthkit
-            </code>
+          <div className="rounded-xl border border-[#E2E6EC] bg-white p-6 space-y-4 text-sm">
+            {/* Apple Health export.zip / export.xml Backfill Importer */}
+            <div className="space-y-2.5 rounded-lg border border-[#E2E6EC] bg-[#F7F8F9] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#0F172A]">
+                    Apple Health History Import (export.zip / export.xml)
+                  </h3>
+                  <p className="text-xs text-[#475569]">
+                    On iPhone: <strong>Health → Profile → Export All Health Data</strong>, then
+                    drop <code className="rounded bg-white px-1">export.zip</code> here. Parsed
+                    100% locally &amp; aggregated by day.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={hkLookbackYears}
+                  disabled={hkParsing || hkImporting}
+                  onChange={(e) =>
+                    setHkLookbackYears(e.target.value as '1' | '2' | '5' | 'all')
+                  }
+                  aria-label="Apple Health import timeframe"
+                  className="rounded-lg border border-[#E2E6EC] bg-white px-2.5 py-1.5 text-xs font-medium text-[#0F172A]"
+                >
+                  <option value="1">Last 1 year</option>
+                  <option value="2">Last 2 years</option>
+                  <option value="5">Last 5 years</option>
+                  <option value="all">All history</option>
+                </select>
+
+                <label className="hl-transition inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#0F5132] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0B3D26]">
+                  <FileUp className="h-3.5 w-3.5" />
+                  {hkParsing ? 'Scanning export...' : 'Choose export.zip / export.xml'}
+                  <input
+                    type="file"
+                    accept=".zip,.xml"
+                    disabled={hkParsing || hkImporting}
+                    onChange={(e) => {
+                      void handleSelectAppleHealthFile(e.target.files?.[0] ?? null);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              {hkPreview && (
+                <div className="space-y-2.5 rounded-lg border border-[#BBF7D0] bg-[#ECFDF5] p-3 text-xs">
+                  <p className="font-semibold text-[#0F5132]">
+                    Found {hkPreview.metrics.length} daily metrics (
+                    {hkPreview.totalRawSamplesMatched.toLocaleString()} raw samples
+                    {hkPreview.dateRange
+                      ? ` · ${hkPreview.dateRange.min} to ${hkPreview.dateRange.max}`
+                      : ''}
+                    )
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {Object.entries(hkPreview.countsByMetric).map(([name, cnt]) => (
+                      <span
+                        key={name}
+                        className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-[#0F172A]"
+                      >
+                        {name}: {cnt}d
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={hkImporting || hkNewMetricsToImport.length === 0}
+                      onClick={() => void handleCommitAppleHealthImport()}
+                      className="rounded-lg bg-[#0F5132] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0B3D26] disabled:opacity-50"
+                    >
+                      {hkImporting && hkImportProgress
+                        ? `Encrypting ${hkImportProgress.done} / ${hkImportProgress.total}...`
+                        : hkNewMetricsToImport.length === 0
+                          ? 'All metrics already imported'
+                          : `Encrypt & import ${hkNewMetricsToImport.length} new daily metrics`}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={hkImporting}
+                      onClick={() => setHkPreview(null)}
+                      className="rounded-lg border border-[#E2E6EC] bg-white px-2.5 py-1.5 text-xs font-medium text-[#475569] hover:text-[#0F172A]"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E6EC] pt-3">
+              <div>
+                <h3 className="text-base font-semibold text-[#0F172A]">
+                  Apple HealthKit Shortcut sync
+                </h3>
+                <p className="text-xs text-[#475569]">
+                  {profile?.inbox_api_token_hash
+                    ? 'An inbox Bearer token is active on your account.'
+                    : 'Generate a Bearer token to connect your iPhone Shortcut.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={tokenBusy}
+                onClick={() => void handleGenerateHealthKitToken()}
+                className="hl-transition inline-flex items-center gap-1.5 rounded-lg bg-[#0F5132] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0B3D26] disabled:opacity-50"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                {tokenBusy
+                  ? 'Generating...'
+                  : profile?.inbox_api_token_hash
+                    ? 'Rotate Bearer token'
+                    : 'Generate Bearer token'}
+              </button>
+            </div>
+
+            {newApiToken && (
+              <div className="space-y-1.5 rounded-lg border border-[#BBF7D0] bg-[#ECFDF5] p-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[#0F5132]">
+                    Copy your Bearer token now (shown once):
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyText(newApiToken, 'token')}
+                    className="inline-flex items-center gap-1 rounded border border-[#BBF7D0] bg-white px-2 py-0.5 text-[11px] font-medium text-[#0F5132] hover:bg-[#F7F8F9]"
+                  >
+                    {copiedKey === 'token' ? (
+                      <>
+                        <Check className="h-3 w-3" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" />
+                        Copy token
+                      </>
+                    )}
+                  </button>
+                </div>
+                <code className="block break-all rounded bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#0F172A] select-all">
+                  {newApiToken}
+                </code>
+              </div>
+            )}
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2 text-xs text-[#475569]">
+                <span>Endpoint (reachable from iPhone Shortcuts):</span>
+                <button
+                  type="button"
+                  onClick={() => handleCopyText(`${originUrl}/api/inbox/healthkit`, 'url')}
+                  className="inline-flex items-center gap-1 rounded border border-[#E2E6EC] bg-white px-2 py-0.5 text-[11px] font-medium text-[#0F172A] hover:bg-[#EEF1F4]"
+                >
+                  {copiedKey === 'url' ? (
+                    <>
+                      <Check className="h-3 w-3 text-[#0F5132]" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" />
+                      Copy URL
+                    </>
+                  )}
+                </button>
+              </div>
+              <code className="block break-all rounded-lg bg-[#EEF1F4] px-3 py-2 font-mono text-xs text-[#0F172A]">
+                POST {originUrl}/api/inbox/healthkit
+              </code>
+            </div>
+
+            <details className="rounded-lg border border-[#E2E6EC] bg-[#F7F8F9] px-3 py-2 text-xs text-[#475569]">
+              <summary className="cursor-pointer font-medium text-[#0F172A]">
+                iOS Shortcuts setup steps (5 steps)
+              </summary>
+              <ol className="mt-2 list-decimal space-y-1 pl-4">
+                <li>
+                  Open the Apple <strong>Shortcuts</strong> app on iPhone and create a new
+                  Shortcut (or a daily Personal Automation at e.g. 8:00 AM).
+                </li>
+                <li>
+                  Add <strong>Find Health Samples</strong> (e.g. <em>Heart Rate Variability</em>,{' '}
+                  <em>Resting Heart Rate</em>, or <em>Cardio Fitness / VO2Max</em>) for the last 7
+                  days.
+                </li>
+                <li>
+                  Add <strong>Get Contents of URL</strong> set to the endpoint above with Method{' '}
+                  <strong>POST</strong>.
+                </li>
+                <li>
+                  Under <strong>Headers</strong>, add{' '}
+                  <code className="rounded bg-white px-1">Authorization</code> ={' '}
+                  <code className="rounded bg-white px-1">Bearer hl_inbox_...</code> and{' '}
+                  <code className="rounded bg-white px-1">Content-Type</code> ={' '}
+                  <code className="rounded bg-white px-1">application/json</code>.
+                </li>
+                <li>
+                  Set <strong>Request Body</strong> to <strong>File / JSON</strong> matching the
+                  payload below. Incoming metrics are RSA-encrypted in transit and appear above for
+                  one-click decrypt &amp; import.
+                </li>
+              </ol>
+            </details>
+
             <pre className="overflow-x-auto rounded-lg border border-[#E2E6EC] bg-[#F7F8F9] p-3 font-mono text-xs text-[#0F172A]">
 {`{
   "metrics": [

@@ -5,7 +5,7 @@
 ## 1. Project Overview & Current Status
 - **App:** HealthLedger Vault — zero-knowledge healthcare financial ledger, longitudinal health record, insurance plan simulator, and local-AI document processor (`Next.js 16.5.1` + `Supabase` + `Vercel` + Windows `Electron 45` `.exe` desktop app).
 - **Spec Progress:** Phases 1, 1.5, 2, 3, 4, and 5 of `SPEC.md` (v4.1) are implemented and verified (5-Stage Spatial PDF Normalizer, 5-Way Document Router, Header-Bound EOB/Receipt/Statement/Premium/Save-It Parsers, Control-Total & Constraint Solver, Subset-Sum & Claim-Lineage `00 -> 01` Reconciler, and `AUTO-COPAY:<claim_id>` Grade B -> Grade A lifecycle).
-- **Current Release:** `v0.1.18` (`package.json` version `0.1.18`).
+- **Current Release:** `v0.1.19` (`package.json` version `0.1.19`).
 
 ### App Routes
 - `/` — Vault Overview (household metrics, YoY spending, HSA substantiation status; no duplicate import CTA)
@@ -16,7 +16,7 @@
 - `/documents` — Encrypted `phi-vault` document vault + canvas `<DocumentPreview>` viewer (`pdfjs-dist`, required for Electron)
 - `/import` — Unified **Import Files** page (auto-detects PDFs, photos, plan benefit docs/SBCs, CSV, `.xlsx`; batch `Scan Queue` with live OCR/AI status pills & persistent per-item drafts; `/inbox` redirects here)
 - `/simulator` — **Medical Plans** (2 tabs: **Plan Comparison** defaulting to last 4 plan years with editorial cards, `<DocumentPreview>`, and side-by-side table; **Cost Modeler** replaying **Last year**, **Worst year**, **Best year**, or **Selected year** history)
-- `/health` — Longitudinal vitals, lab panels, Apple HealthKit workouts, local AI insights
+- `/health` — Longitudinal vitals, lab panels, Apple Health `export.zip`/`export.xml` history backfill & iOS Shortcut sync, local AI insights
 - `/portals` — Optional SMART on FHIR R4 portals (PKCE OAuth + preset-aware setup instructions + SSRF-hardened `/api/fhir/proxy`)
 - `/backup` — Encrypted `.hlvault.zip` export, verification, and restore
 - `/settings` — Appearance (3 themes), Passkey / Windows Hello (`WebAuthn PRF`), 24-word Recovery Key, auto-lock, Inbox token rotation, and guided Local AI (Ollama)

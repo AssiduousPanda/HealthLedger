@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
@@ -15,9 +15,11 @@ import {
   Landmark,
   LayoutDashboard,
   Lock,
+  Menu,
   Settings,
   Shield,
   Stethoscope,
+  X,
 } from 'lucide-react';
 import { computeBackupAgeStatus } from '@/lib/hsa/substantiation';
 import { useVault } from '@/components/vault/VaultProvider';
@@ -48,6 +50,7 @@ export function AppShell({
   const pathname = usePathname();
   const router = useRouter();
   const { status, household, lockVault } = useVault();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
     if (status === 'unauthenticated' && pathname !== '/login') {
@@ -156,6 +159,14 @@ export function AppShell({
         {/* Mobile Header */}
         <header className="no-print sticky top-0 z-20 flex h-14 items-center justify-between border-b border-[#E2E6EC] bg-white px-4 md:hidden">
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open navigation menu"
+              className="rounded-lg border border-[#E2E6EC] p-1.5 text-[#0F172A] hover:bg-[#EEF1F4]"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
             <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[#0F5132] text-white">
               <Shield className="h-4 w-4" />
             </div>
@@ -180,6 +191,59 @@ export function AppShell({
             </button>
           </div>
         </header>
+
+        {/* Mobile Full Navigation Drawer */}
+        {mobileMenuOpen && (
+          <div className="no-print fixed inset-0 z-50 flex md:hidden">
+            <div
+              className="fixed inset-0 bg-black/40"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-hidden="true"
+            />
+            <div className="relative z-10 flex w-72 max-w-[85vw] flex-col bg-white shadow-xl">
+              <div className="flex h-14 items-center justify-between border-b border-[#E2E6EC] px-4">
+                <div className="flex items-center gap-2">
+                  <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[#0F5132] text-white">
+                    <Shield className="h-4 w-4" />
+                  </div>
+                  <span className="font-[var(--font-display)] text-sm font-bold text-[#0F172A]">
+                    HealthLedger Vault
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  aria-label="Close navigation menu"
+                  className="rounded-lg p-1.5 text-[#475569] hover:text-[#0F172A]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-3" aria-label="Mobile drawer navigation">
+                {NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const active =
+                    item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      onClick={() => setMobileMenuOpen(false)}
+                      className={`hl-transition flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium ${
+                        active
+                          ? 'bg-[#ECFDF5] text-[#0F5132]'
+                          : 'text-[#475569] hover:bg-[#EEF1F4] hover:text-[#0F172A]'
+                      }`}
+                    >
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span>{item.label}</span>
+                    </Link>
+                  );
+                })}
+              </nav>
+            </div>
+          </div>
+        )}
 
         <main
           className={
