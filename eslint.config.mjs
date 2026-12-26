@@ -12,6 +12,7 @@ const eslintConfig = [
       'build/**',
       'dist-desktop/**',
       'public/pdf.worker.min.mjs',
+      'public/tesseract/**',
     ],
   },
   {

@@ -319,11 +319,43 @@ export async function renderPdfPageToPngBlob(
   }
 }
 
-export async function extractTextWithOcr(imageBlob: Blob): Promise<string> {
+const OCR_TIMEOUT_MS = 45_000;
+
+function withOcrTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`OCR timed out while ${label}. You can retry or enter fields manually.`));
+    }, OCR_TIMEOUT_MS);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function createLocalOcrWorker() {
   const { createWorker } = await import('tesseract.js');
-  const worker = await createWorker('eng');
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  return withOcrTimeout(
+    createWorker('eng', 1, {
+      workerPath: `${origin}/tesseract/worker.min.js`,
+      corePath: `${origin}/tesseract/tesseract-core-lstm.wasm.js`,
+      workerBlobURL: false,
+    }),
+    'initializing OCR engine',
+  );
+}
+
+export async function extractTextWithOcr(imageBlob: Blob): Promise<string> {
+  const worker = await createLocalOcrWorker();
   try {
-    const result = await worker.recognize(imageBlob);
+    const result = await withOcrTimeout(worker.recognize(imageBlob), 'reading image text');
     return result.data.text.trim();
   } finally {
     await worker.terminate();
@@ -349,7 +381,7 @@ export async function extractMultiPageOcrFromPdfBytes(
     data: new Uint8Array(bytes),
   });
 
-  let worker: Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>> | null = null;
+  let worker: Awaited<ReturnType<typeof createLocalOcrWorker>> | null = null;
 
   try {
     const doc = await loadingTask.promise;
@@ -382,11 +414,13 @@ export async function extractMultiPageOcrFromPdfBytes(
       if (!blob) continue;
 
       if (!worker) {
-        const { createWorker } = await import('tesseract.js');
-        worker = await createWorker('eng');
+        worker = await createLocalOcrWorker();
       }
 
-      const ocrResult = await worker.recognize(blob);
+      const ocrResult = await withOcrTimeout(
+        worker.recognize(blob),
+        `scanning page ${i} of ${pagesToRead}`,
+      );
       pagesOcred += 1;
       const ocrText = ocrResult.data.text.trim();
       if (ocrText) {
