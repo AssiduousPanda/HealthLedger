@@ -27,6 +27,7 @@ import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import {
   countPendingHealthKitInbox,
   createEncryptedMetric,
+  createEncryptedMetricsBatch,
   deleteInsight,
   deleteMetric,
   importPendingHealthKitItems,
@@ -203,37 +204,48 @@ export default function HealthInsightsPage() {
     setError(null);
     setNotice(null);
     const total = hkNewMetricsToImport.length;
+    let savedSoFar = 0;
     setHkImportProgress({ done: 0, total });
     try {
       const supabase = getSupabaseBrowserClient();
-      const BATCH_SIZE = 15;
-      let done = 0;
-      for (let i = 0; i < total; i += BATCH_SIZE) {
-        const slice = hkNewMetricsToImport.slice(i, i + BATCH_SIZE);
-        await Promise.all(
-          slice.map((m) =>
-            createEncryptedMetric(supabase, household.id, user.id, dek, {
-              recorded_date: m.recorded_date,
-              source: m.source,
-              category: m.category,
-              metric_name: m.metric_name,
-              metric_value: m.metric_value,
-              unit: m.unit,
-              ref_low: null,
-              ref_high: null,
-            }),
-          ),
-        );
-        done += slice.length;
-        setHkImportProgress({ done, total });
-      }
+      await createEncryptedMetricsBatch(
+        supabase,
+        household.id,
+        user.id,
+        dek,
+        hkNewMetricsToImport.map((m) => ({
+          recorded_date: m.recorded_date,
+          source: m.source,
+          category: m.category,
+          metric_name: m.metric_name,
+          metric_value: m.metric_value,
+          unit: m.unit,
+          ref_low: null,
+          ref_high: null,
+        })),
+        {
+          batchSize: 200,
+          onProgress: (done, batchTotal) => {
+            savedSoFar = done;
+            setHkImportProgress({ done, total: batchTotal });
+          },
+        },
+      );
       setHkPreview(null);
       setNotice(
-        `Encrypted and imported ${total} daily Apple Health metrics into your vault.`,
+        `Encrypted and imported ${total.toLocaleString()} daily Apple Health metrics into your vault.`,
       );
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to import Apple Health metrics');
+      const msg = err instanceof Error ? err.message : 'Failed to import Apple Health metrics';
+      if (savedSoFar > 0) {
+        await loadData();
+        setError(
+          `${msg} (${savedSoFar.toLocaleString()} of ${total.toLocaleString()} metrics were saved — click import again to resume the remaining metrics.)`,
+        );
+      } else {
+        setError(msg);
+      }
     } finally {
       setHkImporting(false);
       setHkImportProgress(null);

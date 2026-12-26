@@ -28,13 +28,14 @@ export function MetricTrendChart({
   const refLow = latest.ref_low ?? null;
   const refHigh = latest.ref_high ?? null;
 
-  const allBounds = [
-    ...values,
-    ...(refLow !== null ? [refLow] : []),
-    ...(refHigh !== null ? [refHigh] : []),
-  ];
-  const rawMin = Math.min(...allBounds);
-  const rawMax = Math.max(...allBounds);
+  let minDataVal = values[0];
+  let maxDataVal = values[0];
+  for (let i = 1; i < values.length; i++) {
+    if (values[i] < minDataVal) minDataVal = values[i];
+    if (values[i] > maxDataVal) maxDataVal = values[i];
+  }
+  const rawMin = refLow !== null ? Math.min(minDataVal, refLow) : minDataVal;
+  const rawMax = refHigh !== null ? Math.max(maxDataVal, refHigh) : maxDataVal;
   const span = rawMax - rawMin || 1;
   const minVal = rawMin - span * 0.1;
   const maxVal = rawMax + span * 0.1;
@@ -65,8 +66,8 @@ export function MetricTrendChart({
         <div>
           <h3 className="text-base font-semibold text-[#0F172A]">{title}</h3>
           <p className="text-xs text-[#475569] tabular-nums">
-            {sorted.length} readings · Min {Math.min(...values)} {unit} · Max{' '}
-            {Math.max(...values)} {unit}
+            {sorted.length.toLocaleString()} readings · Min {minDataVal} {unit} · Max{' '}
+            {maxDataVal} {unit}
             {refLow !== null || refHigh !== null
               ? ` · Ref ${refLow ?? '—'} to ${refHigh ?? '—'} ${unit}`
               : ''}
@@ -126,24 +127,25 @@ export function MetricTrendChart({
           />
         )}
 
-        {sorted.map((m, idx) => {
-          const outOfRange =
-            (refLow !== null && m.metric_value < refLow) ||
-            (refHigh !== null && m.metric_value > refHigh);
-          return (
-            <circle
-              key={m.id}
-              cx={toX(idx)}
-              cy={toY(m.metric_value)}
-              r="4"
-              fill={outOfRange ? '#B91C1C' : '#0F5132'}
-              stroke="#FFFFFF"
-              strokeWidth="1.5"
-            >
-              <title>{`${m.recorded_date}: ${m.metric_value} ${m.unit}`}</title>
-            </circle>
-          );
-        })}
+        {sorted.length <= 120 &&
+          sorted.map((m, idx) => {
+            const outOfRange =
+              (refLow !== null && m.metric_value < refLow) ||
+              (refHigh !== null && m.metric_value > refHigh);
+            return (
+              <circle
+                key={m.id}
+                cx={toX(idx)}
+                cy={toY(m.metric_value)}
+                r="4"
+                fill={outOfRange ? '#B91C1C' : '#0F5132'}
+                stroke="#FFFFFF"
+                strokeWidth="1.5"
+              >
+                <title>{`${m.recorded_date}: ${m.metric_value} ${m.unit}`}</title>
+              </circle>
+            );
+          })}
       </svg>
     </div>
   );

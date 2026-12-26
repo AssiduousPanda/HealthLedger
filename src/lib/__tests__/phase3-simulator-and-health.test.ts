@@ -1,15 +1,21 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   POST as healthkitPost,
   validateHealthKitPayload,
 } from '@/app/api/inbox/healthkit/route';
+import { generateRandomDekBytes, importAesGcmKey } from '@/lib/crypto/aes';
 import { resetRateLimitsForTesting } from '@/lib/inbox/rateLimit';
 import { parsePlanDocumentsText } from '@/lib/simulator/planDocParser';
 import {
   computeHistoricalYearBaselines,
   simulatePlanAnnualCost,
 } from '@/lib/simulator/planSimulator';
-import type { InsurancePlanRow } from '@/types/database';
+import {
+  createEncryptedMetricsBatch,
+  listDecryptedMetrics,
+} from '@/lib/vault/phase3Records';
+import type { InsurancePlanRow, LongitudinalMetricRow } from '@/types/database';
 
 afterEach(() => {
   resetRateLimitsForTesting();
@@ -433,5 +439,144 @@ describe('Plan Benefit Document & Premium Statement Parser', () => {
     expect(parsed.primaryCareSummary).toContain('First 2 visits $1 copay, then $40');
     expect(parsed.copaySpecialist).toBe('100');
     expect(parsed.copayRx).toBe('32');
+  });
+});
+
+describe('Longitudinal Metrics Bulk Upsert & Pagination', () => {
+  it('batches encrypted metrics with idempotent upsert and retries transient failures', async () => {
+    const dek = await importAesGcmKey(generateRandomDekBytes());
+    const storedById = new Map<string, LongitudinalMetricRow>();
+    const upsertCalls: Array<{ count: number; options: unknown }> = [];
+    let failOnce = true;
+
+    const fakeSupabase = {
+      from: (table: string) => {
+        expect(table).toBe('longitudinal_metrics');
+        return {
+          upsert: async (
+            rows: Array<Omit<LongitudinalMetricRow, 'created_at'>>,
+            options: { onConflict?: string; ignoreDuplicates?: boolean },
+          ) => {
+            upsertCalls.push({ count: rows.length, options });
+            // Simulate a transient network error AFTER the server already wrote the rows
+            for (const row of rows) {
+              if (!storedById.has(row.id)) {
+                storedById.set(row.id, { ...row, created_at: '2026-12-26T00:00:00Z' });
+              }
+            }
+            if (failOnce) {
+              failOnce = false;
+              return { error: { message: 'TypeError: Failed to fetch (connection reset)' } };
+            }
+            return { error: null };
+          },
+          select: () => {
+            const chain = {
+              eq: () => chain,
+              order: () => chain,
+              range: async (from: number, to: number) => {
+                const all = Array.from(storedById.values()).sort(
+                  (a, b) =>
+                    b.recorded_date.localeCompare(a.recorded_date) ||
+                    a.id.localeCompare(b.id),
+                );
+                return { data: all.slice(from, to + 1), error: null };
+              },
+            };
+            return chain;
+          },
+        };
+      },
+    } as unknown as SupabaseClient;
+
+    const progressUpdates: Array<{ done: number; total: number }> = [];
+    const inputs = Array.from({ length: 5 }, (_, idx) => ({
+      recorded_date: `2026-12-${String(20 + idx).padStart(2, '0')}`,
+      source: 'apple_health_vitals' as const,
+      category: 'vitals',
+      metric_name: 'Resting Heart Rate',
+      metric_value: 55 + idx,
+      unit: 'bpm',
+      ref_low: null,
+      ref_high: null,
+    }));
+
+    const inserted = await createEncryptedMetricsBatch(
+      fakeSupabase,
+      'hh-1',
+      'user-1',
+      dek,
+      inputs,
+      {
+        batchSize: 2,
+        retryDelayMs: 0,
+        onProgress: (done, total) => progressUpdates.push({ done, total }),
+      },
+    );
+
+    expect(inserted).toBe(5);
+    expect(storedById.size).toBe(5);
+    // 3 batches (2 + 2 + 1) + 1 retry on batch 1 = 4 upsert calls
+    expect(upsertCalls).toHaveLength(4);
+    expect(upsertCalls[0].options).toEqual({ onConflict: 'id', ignoreDuplicates: true });
+    expect(progressUpdates).toEqual([
+      { done: 2, total: 5 },
+      { done: 4, total: 5 },
+      { done: 5, total: 5 },
+    ]);
+
+    const decrypted = await listDecryptedMetrics(fakeSupabase, 'hh-1', dek);
+    expect(decrypted).toHaveLength(5);
+    expect(decrypted[0].metric_name).toBe('Resting Heart Rate');
+  });
+
+  it('paginates listDecryptedMetrics beyond the 1,000-row PostgREST page limit', async () => {
+    const dek = await importAesGcmKey(generateRandomDekBytes());
+    const storedRows: LongitudinalMetricRow[] = [];
+    const rangeCalls: Array<[number, number]> = [];
+
+    const fakeSupabase = {
+      from: () => ({
+        upsert: async (rows: Array<Omit<LongitudinalMetricRow, 'created_at'>>) => {
+          for (const row of rows) {
+            storedRows.push({ ...row, created_at: '2026-12-26T00:00:00Z' });
+          }
+          return { error: null };
+        },
+        select: () => {
+          const chain = {
+            eq: () => chain,
+            order: () => chain,
+            range: async (from: number, to: number) => {
+              rangeCalls.push([from, to]);
+              return { data: storedRows.slice(from, to + 1), error: null };
+            },
+          };
+          return chain;
+        },
+      }),
+    } as unknown as SupabaseClient;
+
+    const inputs = Array.from({ length: 1005 }, (_, idx) => ({
+      recorded_date: '2026-12-26',
+      source: 'apple_health_vitals' as const,
+      category: 'vitals',
+      metric_name: 'Daily Steps',
+      metric_value: 5000 + idx,
+      unit: 'steps',
+      ref_low: null,
+      ref_high: null,
+    }));
+
+    await createEncryptedMetricsBatch(fakeSupabase, 'hh-1', 'user-1', dek, inputs, {
+      batchSize: 500,
+    });
+
+    const decrypted = await listDecryptedMetrics(fakeSupabase, 'hh-1', dek);
+    expect(decrypted).toHaveLength(1005);
+    expect(rangeCalls).toEqual([
+      [0, 999],
+      [1000, 1999],
+    ]);
   });
 });

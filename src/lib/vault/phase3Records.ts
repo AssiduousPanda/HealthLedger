@@ -183,20 +183,34 @@ export interface CreateMetricInput extends LongitudinalMetricPayload {
   encounter_id?: string | null;
 }
 
-export async function listDecryptedMetrics(
-  supabase: SupabaseClient,
-  householdId: string,
+const METRICS_PAGE_SIZE = 1000;
+const METRICS_BATCH_SIZE = 200;
+const METRICS_BATCH_MAX_ATTEMPTS = 3;
+
+function isTransientBatchError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('fetch') ||
+    lower.includes('network') ||
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('502') ||
+    lower.includes('503') ||
+    lower.includes('504') ||
+    lower.includes('520') ||
+    lower.includes('522') ||
+    lower.includes('524') ||
+    lower.includes('429') ||
+    lower.includes('rate limit') ||
+    lower.includes('connection') ||
+    lower.includes('econnreset')
+  );
+}
+
+async function decryptMetricRows(
+  rows: readonly LongitudinalMetricRow[],
   dek: CryptoKey,
 ): Promise<LongitudinalMetric[]> {
-  const { data, error } = await supabase
-    .from('longitudinal_metrics')
-    .select('*')
-    .eq('household_id', householdId)
-    .order('recorded_date', { ascending: false });
-
-  if (error) throw new Error(error.message);
-  const rows = (data ?? []) as LongitudinalMetricRow[];
-
   return Promise.all(
     rows.map(async (row) => {
       const jsonStr = await decryptString(
@@ -224,13 +238,43 @@ export async function listDecryptedMetrics(
   );
 }
 
-export async function createEncryptedMetric(
+export async function listDecryptedMetrics(
   supabase: SupabaseClient,
+  householdId: string,
+  dek: CryptoKey,
+): Promise<LongitudinalMetric[]> {
+  const results: LongitudinalMetric[] = [];
+  let offset = 0;
+
+  while (true) {
+    const { data, error } = await supabase
+      .from('longitudinal_metrics')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('recorded_date', { ascending: false })
+      .order('id', { ascending: true })
+      .range(offset, offset + METRICS_PAGE_SIZE - 1);
+
+    if (error) throw new Error(error.message);
+    const rows = (data ?? []) as LongitudinalMetricRow[];
+    if (rows.length === 0) break;
+
+    const decryptedPage = await decryptMetricRows(rows, dek);
+    results.push(...decryptedPage);
+
+    if (rows.length < METRICS_PAGE_SIZE) break;
+    offset += rows.length;
+  }
+
+  return results;
+}
+
+async function buildEncryptedMetricInsertRow(
   householdId: string,
   userId: string,
   dek: CryptoKey,
   input: CreateMetricInput,
-): Promise<string> {
+) {
   const id = crypto.randomUUID();
   const payloadObj: LongitudinalMetricPayload = {
     metric_name: input.metric_name.trim(),
@@ -246,7 +290,7 @@ export async function createEncryptedMetric(
     aadForColumn('longitudinal_metrics', 'payload_encrypted', id),
   );
 
-  const { error } = await supabase.from('longitudinal_metrics').insert({
+  return {
     id,
     household_id: householdId,
     user_id: userId,
@@ -255,10 +299,80 @@ export async function createEncryptedMetric(
     category: input.category.trim(),
     payload_encrypted,
     encounter_id: input.encounter_id ?? null,
-  });
+  };
+}
+
+export async function createEncryptedMetric(
+  supabase: SupabaseClient,
+  householdId: string,
+  userId: string,
+  dek: CryptoKey,
+  input: CreateMetricInput,
+): Promise<string> {
+  const row = await buildEncryptedMetricInsertRow(householdId, userId, dek, input);
+
+  const { error } = await supabase
+    .from('longitudinal_metrics')
+    .upsert(row, { onConflict: 'id', ignoreDuplicates: true });
 
   if (error) throw new Error(error.message);
-  return id;
+  return row.id;
+}
+
+export async function createEncryptedMetricsBatch(
+  supabase: SupabaseClient,
+  householdId: string,
+  userId: string,
+  dek: CryptoKey,
+  inputs: readonly CreateMetricInput[],
+  options?: {
+    batchSize?: number;
+    onProgress?: (done: number, total: number) => void;
+    retryDelayMs?: number;
+  },
+): Promise<number> {
+  const total = inputs.length;
+  if (total === 0) return 0;
+
+  const batchSize = Math.max(1, options?.batchSize ?? METRICS_BATCH_SIZE);
+  const baseRetryDelayMs = options?.retryDelayMs ?? 500;
+  let done = 0;
+
+  for (let i = 0; i < total; i += batchSize) {
+    const slice = inputs.slice(i, i + batchSize);
+    const rows = await Promise.all(
+      slice.map((item) => buildEncryptedMetricInsertRow(householdId, userId, dek, item)),
+    );
+
+    let attempt = 0;
+    while (true) {
+      attempt += 1;
+      try {
+        const { error } = await supabase
+          .from('longitudinal_metrics')
+          .upsert(rows, { onConflict: 'id', ignoreDuplicates: true });
+
+        if (!error) break;
+        if (attempt >= METRICS_BATCH_MAX_ATTEMPTS || !isTransientBatchError(error.message)) {
+          throw new Error(error.message);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (attempt >= METRICS_BATCH_MAX_ATTEMPTS || !isTransientBatchError(msg)) {
+          throw err instanceof Error ? err : new Error(msg);
+        }
+      }
+
+      if (baseRetryDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, baseRetryDelayMs * attempt));
+      }
+    }
+
+    done += slice.length;
+    options?.onProgress?.(done, total);
+  }
+
+  return done;
 }
 
 export async function deleteMetric(
@@ -339,18 +453,23 @@ export async function importPendingHealthKitItems(
     };
 
     const metrics = parsed.metrics ?? [];
-    for (const m of metrics) {
-      await createEncryptedMetric(supabase, household.id, userId, dek, {
-        recorded_date: m.recorded_date,
-        source: m.source,
-        category: m.category,
-        metric_name: m.metric_name,
-        metric_value: m.metric_value,
-        unit: m.unit,
-        ref_low: m.ref_low ?? null,
-        ref_high: m.ref_high ?? null,
-      });
-      importedTotal++;
+    if (metrics.length > 0) {
+      importedTotal += await createEncryptedMetricsBatch(
+        supabase,
+        household.id,
+        userId,
+        dek,
+        metrics.map((m) => ({
+          recorded_date: m.recorded_date,
+          source: m.source,
+          category: m.category,
+          metric_name: m.metric_name,
+          metric_value: m.metric_value,
+          unit: m.unit,
+          ref_low: m.ref_low ?? null,
+          ref_high: m.ref_high ?? null,
+        })),
+      );
     }
 
     const { error: updErr } = await supabase
