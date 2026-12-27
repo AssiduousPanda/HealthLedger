@@ -151,6 +151,36 @@ export default function HealthInsightsPage() {
   );
   const [generating, setGenerating] = useState(false);
 
+  const resolveSelectedMetricName = useCallback(
+    (prev: string, list: ReadonlyArray<LongitudinalMetric>): string => {
+      if (prev) {
+        if (
+          prev === 'Blood Pressure' &&
+          list.some(
+            (m) =>
+              m.metric_name === 'Blood Pressure (Systolic)' ||
+              m.metric_name === 'Blood Pressure (Diastolic)',
+          )
+        ) {
+          return prev;
+        }
+        if (list.some((m) => m.metric_name === prev)) {
+          return prev;
+        }
+      }
+      if (list.some((m) => m.metric_name === 'Weight')) return 'Weight';
+      const first = list[0]?.metric_name ?? '';
+      if (
+        first === 'Blood Pressure (Systolic)' ||
+        first === 'Blood Pressure (Diastolic)'
+      ) {
+        return 'Blood Pressure';
+      }
+      return first;
+    },
+    [],
+  );
+
   const loadData = useCallback(async (forceRefresh = false) => {
     if (!household || !dek || !hmacKey) return;
     setLoading(true);
@@ -162,11 +192,7 @@ export default function HealthInsightsPage() {
         onChunk: (partial, totalCount) => {
           setMetrics(partial);
           setLoading(false);
-          setSelectedMetricName((prev) =>
-            prev && partial.some((m) => m.metric_name === prev)
-              ? prev
-              : partial[0]?.metric_name ?? '',
-          );
+          setSelectedMetricName((prev) => resolveSelectedMetricName(prev, partial));
           if (totalCount !== null && partial.length < totalCount) {
             setHistoryProgress({ loaded: partial.length, total: totalCount });
           } else {
@@ -184,11 +210,7 @@ export default function HealthInsightsPage() {
       setInsights(iList);
       setPendingHkCount(hkPending);
       setHistoryProgress(null);
-      setSelectedMetricName((prev) =>
-        prev && mList.some((m) => m.metric_name === prev)
-          ? prev
-          : mList[0]?.metric_name ?? '',
-      );
+      setSelectedMetricName((prev) => resolveSelectedMetricName(prev, mList));
 
       // Load encounters in the background (only needed for AI insights)
       void listDecryptedEncounters(supabase, { householdId: household.id, dek, hmacKey })
@@ -200,7 +222,7 @@ export default function HealthInsightsPage() {
       setLoading(false);
       setHistoryProgress(null);
     }
-  }, [dek, hmacKey, household]);
+  }, [dek, hmacKey, household, resolveSelectedMetricName]);
 
   useEffect(() => {
     const id = setTimeout(() => {
