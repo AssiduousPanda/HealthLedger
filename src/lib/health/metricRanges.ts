@@ -19,6 +19,10 @@ export interface CustomMetricRangeOverride {
 export interface HealthProfilePreferences {
   heightInches: number | null;
   customRanges: Record<string, CustomMetricRangeOverride>;
+  birthYear?: number | null;
+  biologicalSex?: 'female' | 'male' | 'other' | null;
+  healthGoals?: string;
+  medicationsNotes?: string;
 }
 
 const STORAGE_KEY_HEALTH_PROFILE = 'hl_health_profile_v1';
@@ -43,6 +47,22 @@ export function loadHealthProfilePreferences(): HealthProfilePreferences {
         parsed.customRanges && typeof parsed.customRanges === 'object'
           ? parsed.customRanges
           : {},
+      birthYear:
+        typeof parsed.birthYear === 'number' &&
+        Number.isFinite(parsed.birthYear) &&
+        parsed.birthYear >= 1900 &&
+        parsed.birthYear <= new Date().getFullYear()
+          ? parsed.birthYear
+          : null,
+      biologicalSex:
+        parsed.biologicalSex === 'female' ||
+        parsed.biologicalSex === 'male' ||
+        parsed.biologicalSex === 'other'
+          ? parsed.biologicalSex
+          : null,
+      healthGoals: typeof parsed.healthGoals === 'string' ? parsed.healthGoals.slice(0, 500) : '',
+      medicationsNotes:
+        typeof parsed.medicationsNotes === 'string' ? parsed.medicationsNotes.slice(0, 500) : '',
     };
   } catch {
     return { heightInches: null, customRanges: {} };

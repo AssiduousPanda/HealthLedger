@@ -106,7 +106,7 @@ export function VitalsSnapshotGrid({
                 className="text-xl font-bold tabular-nums"
                 style={{ color: 'var(--text-ink)' }}
               >
-                {card.latestValue}{' '}
+                {card.latestDisplay ?? card.latestValue}{' '}
                 <span className="text-xs font-normal" style={{ color: 'var(--text-muted)' }}>
                   {card.unit}
                 </span>

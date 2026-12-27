@@ -11,6 +11,7 @@ import {
   computeHistoricalYearBaselines,
   simulatePlanAnnualCost,
 } from '@/lib/simulator/planSimulator';
+import { buildStructuredHealthBrief } from '@/lib/health/insightFeatures';
 import {
   computeMetricSeriesAnalysis,
   computeVitalsSnapshot,
@@ -679,5 +680,81 @@ describe('Health Analytics & Clinical Ranges', () => {
     expect(snapshot.cards).toHaveLength(2);
     expect(snapshot.hasCorrelatedShift).toBe(true);
     expect(snapshot.outlierCards).toHaveLength(2);
+  });
+
+  it('builds a structured statistical brief with personal context, slopes, and Pearson correlations', () => {
+    const metrics: LongitudinalMetric[] = [];
+    for (let i = 0; i < 20; i++) {
+      const date = `2026-12-${String(i + 1).padStart(2, '0')}`;
+      // Strong inverse correlation: higher Workout Minutes -> lower Resting Heart Rate
+      const workoutMin = 10 + i * 3;
+      const rhr = 70 - i * 0.5;
+      metrics.push(
+        {
+          id: `w-${i}`,
+          household_id: 'hh-1',
+          user_id: 'u-1',
+          recorded_date: date,
+          source: 'apple_health_workout',
+          category: 'workouts',
+          encounter_id: null,
+          created_at: date,
+          metric_name: 'Workout Minutes',
+          metric_value: workoutMin,
+          unit: 'min',
+          ref_low: null,
+          ref_high: null,
+        },
+        {
+          id: `r-${i}`,
+          household_id: 'hh-1',
+          user_id: 'u-1',
+          recorded_date: date,
+          source: 'apple_health_vitals',
+          category: 'vitals',
+          encounter_id: null,
+          created_at: date,
+          metric_name: 'Resting Heart Rate',
+          metric_value: rhr,
+          unit: 'bpm',
+          ref_low: null,
+          ref_high: null,
+        },
+        {
+          id: `wt-${i}`,
+          household_id: 'hh-1',
+          user_id: 'u-1',
+          recorded_date: date,
+          source: 'apple_health_vitals',
+          category: 'vitals',
+          encounter_id: null,
+          created_at: date,
+          metric_name: 'Weight',
+          metric_value: 160,
+          unit: 'lb',
+          ref_low: null,
+          ref_high: null,
+        },
+      );
+    }
+
+    const brief = buildStructuredHealthBrief(
+      metrics,
+      [],
+      {
+        heightInches: 70,
+        customRanges: {},
+        birthYear: 1988,
+        biologicalSex: 'male',
+        healthGoals: 'Improve cardio fitness',
+      },
+      30,
+    );
+
+    expect(brief.personalContextText).toContain('Current BMI: 23');
+    expect(brief.personalContextText).toContain('Improve cardio fitness');
+    expect(brief.correlations.some((c) => c.pearsonR <= -0.9)).toBe(true);
+    expect(brief.briefMarkdown).toContain('Cross-Metric Correlations (Pearson r):');
+    expect(brief.briefMarkdown).toContain('Resting Heart Rate');
   });
 });

@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Cpu, Fingerprint, LogOut, Palette, Save, ShieldCheck, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { useVault, type PendingPasskeyEnrollment } from '@/components/vault/VaultProvider';
-import { checkOllamaHealth } from '@/lib/ai/ollama';
+import { checkOllamaHealth, deleteOllamaModel, type OllamaModelDetail } from '@/lib/ai/ollama';
 import {
   AI_PRESETS,
   DEFAULT_LOCAL_AI_SETTINGS,
@@ -122,6 +122,8 @@ export default function SettingsPage() {
   const [ollamaInstalled, setOllamaInstalled] = useState(false);
   const [ollamaConnected, setOllamaConnected] = useState<boolean | null>(null);
   const [installedModels, setInstalledModels] = useState<string[]>([]);
+  const [installedModelDetails, setInstalledModelDetails] = useState<OllamaModelDetail[]>([]);
+  const [deletingModel, setDeletingModel] = useState<string | null>(null);
   const [freeDiskGb, setFreeDiskGb] = useState<number | null>(null);
   const [customTextMode, setCustomTextMode] = useState(false);
   const [customVisionMode, setCustomVisionMode] = useState(false);
@@ -176,6 +178,14 @@ export default function SettingsPage() {
       setOllamaConnected(status.running);
       setInstalledModels(status.models);
       setFreeDiskGb(status.freeDiskGb);
+      if (status.running) {
+        const health = await checkOllamaHealth(baseUrl);
+        if (health.ok && health.modelDetails) {
+          setInstalledModelDetails(health.modelDetails);
+        }
+      } else {
+        setInstalledModelDetails([]);
+      }
       return {
         installed: status.installed,
         running: status.running,
@@ -187,6 +197,7 @@ export default function SettingsPage() {
     setOllamaInstalled(health.ok);
     setOllamaConnected(health.ok);
     setInstalledModels(health.models);
+    setInstalledModelDetails(health.modelDetails ?? []);
     return {
       installed: health.ok,
       running: health.ok,
@@ -222,6 +233,13 @@ export default function SettingsPage() {
             setOllamaConnected(status.running);
             setInstalledModels(status.models);
             setFreeDiskGb(status.freeDiskGb);
+            if (status.running) {
+              void checkOllamaHealth(loaded.ollamaBaseUrl).then((health) => {
+                if (!cancelled && health.ok && health.modelDetails) {
+                  setInstalledModelDetails(health.modelDetails);
+                }
+              });
+            }
           });
         } else {
           void checkOllamaHealth(loaded.ollamaBaseUrl).then((health) => {
@@ -229,6 +247,7 @@ export default function SettingsPage() {
             setOllamaInstalled(health.ok);
             setOllamaConnected(health.ok);
             setInstalledModels(health.models);
+            setInstalledModelDetails(health.modelDetails ?? []);
           });
         }
       }
@@ -1122,6 +1141,71 @@ export default function SettingsPage() {
                     )}
                   </ul>
                 </div>
+
+                {installedModelDetails.length > 0 && (
+                  <div className="rounded-lg border border-[#E2E6EC] bg-white p-3.5 text-xs space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#0F172A]">
+                        Downloaded Ollama models on this PC
+                      </span>
+                      <span className="tabular-nums text-[#475569]">
+                        Total:{' '}
+                        {(
+                          installedModelDetails.reduce((s, m) => s + m.sizeBytes, 0) /
+                          (1024 * 1024 * 1024)
+                        ).toFixed(1)}{' '}
+                        GB
+                      </span>
+                    </div>
+                    <ul className="divide-y divide-[#E2E6EC]">
+                      {installedModelDetails.map((m) => {
+                        const sizeGb = (m.sizeBytes / (1024 * 1024 * 1024)).toFixed(1);
+                        const isBusy = deletingModel === m.name;
+                        return (
+                          <li
+                            key={m.name}
+                            className="flex items-center justify-between gap-3 py-2"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-medium text-[#0F172A]">{m.name}</span>
+                              <span className="ml-2 tabular-nums text-[#475569]">
+                                {sizeGb} GB
+                                {m.parameterSize ? ` · ${m.parameterSize}` : ''}
+                                {m.quantization ? ` · ${m.quantization}` : ''}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={isBusy || aiInstalling}
+                              onClick={async () => {
+                                setDeletingModel(m.name);
+                                setAiErr(null);
+                                setAiMsg(null);
+                                try {
+                                  await deleteOllamaModel(aiSettings.ollamaBaseUrl, m.name);
+                                  await refreshOllamaDetection(aiSettings.ollamaBaseUrl);
+                                  setAiMsg(`Removed ${m.name} (${sizeGb} GB) from Ollama.`);
+                                } catch (err) {
+                                  setAiErr(
+                                    err instanceof Error
+                                      ? err.message
+                                      : `Failed to delete ${m.name}`,
+                                  );
+                                } finally {
+                                  setDeletingModel(null);
+                                }
+                              }}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#E2E6EC] px-2 py-1 text-[11px] font-medium text-[#B91C1C] hover:bg-[#FEF2F2] disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              {isBusy ? 'Removing...' : 'Delete'}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
 
                 <details className="rounded-lg border border-[#E2E6EC] bg-[#F7F8F9] p-3.5">
               <summary className="cursor-pointer text-xs font-medium text-[#0F172A]">

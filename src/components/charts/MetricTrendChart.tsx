@@ -57,12 +57,16 @@ function CustomMetricTooltip({
   unit,
   healthyLow,
   healthyHigh,
+  isBloodPressure,
 }: {
   active?: boolean;
-  payload?: ReadonlyArray<{ payload?: AnalyzedChartPoint }>;
+  payload?: ReadonlyArray<{
+    payload?: AnalyzedChartPoint & { secondaryValue?: number | null };
+  }>;
   unit: string;
   healthyLow: number | null;
   healthyHigh: number | null;
+  isBloodPressure?: boolean;
 }) {
   if (!active || !payload || payload.length === 0) return null;
   const pt = payload[0]?.payload;
@@ -83,31 +87,46 @@ function CustomMetricTooltip({
       </div>
       <div className="mt-1 flex items-baseline gap-2">
         <span className="text-base font-bold tabular-nums" style={{ color: 'var(--accent-primary)' }}>
-          {pt.value} {unit}
+          {isBloodPressure && pt.secondaryValue !== null && pt.secondaryValue !== undefined
+            ? `${pt.value} / ${pt.secondaryValue} ${unit}`
+            : `${pt.value} ${unit}`}
         </span>
-        {pt.isAggregated && (
+        {!isBloodPressure && pt.isAggregated && (
           <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
             ({pt.min}–{pt.max})
           </span>
         )}
       </div>
       <div className="mt-1 space-y-0.5 tabular-nums" style={{ color: 'var(--text-muted)' }}>
-        <div>
-          30d avg: <span className="font-medium">{pt.rollingMean} {unit}</span>
-        </div>
-        <div>
-          Typical band:{' '}
-          <span className="font-medium">
-            {pt.baselineBand[0]}–{pt.baselineBand[1]} {unit}
-          </span>
-        </div>
-        {(healthyLow !== null || healthyHigh !== null) && (
-          <div>
-            Healthy range:{' '}
-            <span className="font-medium">
-              {healthyLow ?? '—'}–{healthyHigh ?? '—'} {unit}
-            </span>
-          </div>
+        {isBloodPressure ? (
+          <>
+            <div>
+              Systolic 30d avg: <span className="font-medium">{pt.rollingMean} {unit}</span>
+            </div>
+            <div>
+              Normal target: <span className="font-medium">&lt;120 / &lt;80 {unit}</span>
+            </div>
+          </>
+        ) : (
+          <>
+            <div>
+              30d avg: <span className="font-medium">{pt.rollingMean} {unit}</span>
+            </div>
+            <div>
+              Typical band:{' '}
+              <span className="font-medium">
+                {pt.baselineBand[0]}–{pt.baselineBand[1]} {unit}
+              </span>
+            </div>
+            {(healthyLow !== null || healthyHigh !== null) && (
+              <div>
+                Healthy range:{' '}
+                <span className="font-medium">
+                  {healthyLow ?? '—'}–{healthyHigh ?? '—'} {unit}
+                </span>
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>
@@ -117,11 +136,13 @@ function CustomMetricTooltip({
 export function MetricTrendChart({
   title,
   metrics,
+  secondaryMetrics,
   prefs,
   onSavePrefs,
 }: {
   title: string;
   metrics: ReadonlyArray<LongitudinalMetric>;
+  secondaryMetrics?: ReadonlyArray<LongitudinalMetric>;
   prefs: HealthProfilePreferences;
   onSavePrefs: (next: HealthProfilePreferences) => void;
 }) {
@@ -134,6 +155,29 @@ export function MetricTrendChart({
     () => computeMetricSeriesAnalysis(metrics, timeframe, prefs),
     [metrics, prefs, timeframe],
   );
+
+  const secondaryAnalysis = useMemo(
+    () =>
+      secondaryMetrics && secondaryMetrics.length > 0
+        ? computeMetricSeriesAnalysis(secondaryMetrics, timeframe, prefs)
+        : null,
+    [prefs, secondaryMetrics, timeframe],
+  );
+
+  const isBloodPressure = title === 'Blood Pressure' && secondaryAnalysis !== null;
+
+  const mergedPoints = useMemo(() => {
+    if (!analysis) return [];
+    if (!secondaryAnalysis) return analysis.points;
+    const secByDate = new Map<string, number>();
+    for (const sp of secondaryAnalysis.points) {
+      secByDate.set(sp.date, sp.value);
+    }
+    return analysis.points.map((pt) => ({
+      ...pt,
+      secondaryValue: secByDate.get(pt.date) ?? null,
+    }));
+  }, [analysis, secondaryAnalysis]);
 
   // Local draft state for height / custom range editor
   const [feetDraft, setFeetDraft] = useState(() =>
@@ -172,7 +216,8 @@ export function MetricTrendChart({
       ? computeWeightBmiBands(analysis.latestValue, analysis.unit, prefs.heightInches)
       : null;
 
-  const { range, points } = analysis;
+  const { range } = analysis;
+  const points = mergedPoints;
   const hasHealthyBand = range.healthyLow !== null || range.healthyHigh !== null;
 
   // Compute tight, readable Y-axis domain incorporating data + baseline + healthy band
@@ -181,7 +226,12 @@ export function MetricTrendChart({
   for (const p of points) {
     if (p.value < yMin) yMin = p.value;
     if (p.value > yMax) yMax = p.value;
-    if (showBaseline) {
+    const secVal = (p as { secondaryValue?: number | null }).secondaryValue;
+    if (typeof secVal === 'number') {
+      if (secVal < yMin) yMin = secVal;
+      if (secVal > yMax) yMax = secVal;
+    }
+    if (!isBloodPressure && showBaseline) {
       if (p.baselineBand[0] < yMin) yMin = p.baselineBand[0];
       if (p.baselineBand[1] > yMax) yMax = p.baselineBand[1];
     }
@@ -241,7 +291,7 @@ export function MetricTrendChart({
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2.5">
             <h3 className="text-lg font-semibold" style={{ color: 'var(--text-ink)' }}>
-              {analysis.metricName}
+              {isBloodPressure ? 'Blood Pressure' : analysis.metricName}
             </h3>
             <span
               className="inline-flex items-center gap-1.5 text-xs font-medium"
@@ -258,7 +308,9 @@ export function MetricTrendChart({
               className="text-3xl font-bold tracking-tight tabular-nums"
               style={{ color: 'var(--text-ink)' }}
             >
-              {analysis.latestValue}{' '}
+              {isBloodPressure && secondaryAnalysis
+                ? `${analysis.latestValue} / ${secondaryAnalysis.latestValue}`
+                : analysis.latestValue}{' '}
               <span className="text-base font-medium" style={{ color: 'var(--text-muted)' }}>
                 {analysis.unit}
               </span>
@@ -454,6 +506,7 @@ export function MetricTrendChart({
                   unit={analysis.unit}
                   healthyLow={range.healthyLow}
                   healthyHigh={range.healthyHigh}
+                  isBloodPressure={isBloodPressure}
                 />
               }
             />
@@ -466,6 +519,16 @@ export function MetricTrendChart({
                 fill="#10b981"
                 fillOpacity={0.11}
                 ifOverflow="extendDomain"
+              />
+            )}
+
+            {/* Diastolic normal upper bound (80 mmHg) when viewing combined Blood Pressure */}
+            {showHealthyBand && isBloodPressure && (
+              <ReferenceLine
+                y={80}
+                stroke="#0ea5e9"
+                strokeDasharray="4 4"
+                strokeOpacity={0.65}
               />
             )}
 
@@ -482,7 +545,7 @@ export function MetricTrendChart({
               )}
 
             {/* 30-Day Rolling Personal Baseline Band */}
-            {showBaseline && (
+            {!isBloodPressure && showBaseline && (
               <Area
                 type="monotone"
                 dataKey="baselineBand"
@@ -494,7 +557,7 @@ export function MetricTrendChart({
             )}
 
             {/* 30-Day Rolling Mean */}
-            {showBaseline && (
+            {!isBloodPressure && showBaseline && (
               <Line
                 type="monotone"
                 dataKey="rollingMean"
@@ -503,6 +566,34 @@ export function MetricTrendChart({
                 strokeDasharray="4 4"
                 dot={false}
                 isAnimationActive={false}
+              />
+            )}
+
+            {/* Secondary Series (Diastolic Blood Pressure) */}
+            {isBloodPressure && (
+              <Line
+                type="monotone"
+                dataKey="secondaryValue"
+                stroke="#0ea5e9"
+                strokeWidth={2}
+                connectNulls
+                isAnimationActive={false}
+                dot={
+                  points.length <= 75
+                    ? {
+                        r: 3,
+                        fill: '#0ea5e9',
+                        stroke: 'var(--bg-surface)',
+                        strokeWidth: 1.25,
+                      }
+                    : false
+                }
+                activeDot={{
+                  r: 4.5,
+                  fill: '#0ea5e9',
+                  stroke: 'var(--bg-surface)',
+                  strokeWidth: 2,
+                }}
               />
             )}
 

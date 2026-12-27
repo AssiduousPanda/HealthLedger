@@ -2,9 +2,17 @@ import type { DocumentType, EncounterCategory, PlanType } from '@/types/database
 import { stripEobBoilerplate } from './eobParser';
 import { validateLocalOllamaUrl, type LocalAiSettings } from './settings';
 
+export interface OllamaModelDetail {
+  name: string;
+  sizeBytes: number;
+  parameterSize?: string;
+  quantization?: string;
+}
+
 export interface OllamaHealthResult {
   ok: boolean;
   models: string[];
+  modelDetails?: OllamaModelDetail[];
   error?: string;
 }
 
@@ -82,22 +90,52 @@ export async function checkOllamaHealth(baseUrl: string): Promise<OllamaHealthRe
     const safeOrigin = validateLocalOllamaUrl(baseUrl);
     const resp = await fetch(`${safeOrigin}/api/tags`, { method: 'GET' });
     if (!resp.ok) {
-      return { ok: false, models: [], error: `Ollama returned HTTP ${resp.status}` };
+      return { ok: false, models: [], modelDetails: [], error: `Ollama returned HTTP ${resp.status}` };
     }
-    const data = (await resp.json()) as { models?: Array<{ name?: string }> };
-    const models = (data.models ?? [])
-      .map((m) => m.name)
-      .filter((name): name is string => Boolean(name));
-    return { ok: true, models };
+    const data = (await resp.json()) as {
+      models?: Array<{
+        name?: string;
+        size?: number;
+        details?: { parameter_size?: string; quantization_level?: string };
+      }>;
+    };
+    const modelDetails: OllamaModelDetail[] = [];
+    for (const m of data.models ?? []) {
+      if (!m.name) continue;
+      modelDetails.push({
+        name: m.name,
+        sizeBytes: typeof m.size === 'number' && Number.isFinite(m.size) ? m.size : 0,
+        parameterSize: m.details?.parameter_size,
+        quantization: m.details?.quantization_level,
+      });
+    }
+    const models = modelDetails.map((m) => m.name);
+    return { ok: true, models, modelDetails };
   } catch (err) {
     return {
       ok: false,
       models: [],
+      modelDetails: [],
       error:
         err instanceof Error
           ? err.message
           : 'Could not reach local Ollama at http://localhost:11434',
     };
+  }
+}
+
+export async function deleteOllamaModel(baseUrl: string, modelName: string): Promise<void> {
+  const safeOrigin = validateLocalOllamaUrl(baseUrl);
+  const trimmed = modelName.trim();
+  if (!trimmed) throw new Error('Model name is required');
+  const resp = await fetch(`${safeOrigin}/api/delete`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: trimmed }),
+  });
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => '');
+    throw new Error(`Failed to delete model ${trimmed} (HTTP ${resp.status}${text ? `: ${text}` : ''})`);
   }
 }
 
@@ -202,6 +240,7 @@ export async function generateHealthInsightWithOllama(
   input: {
     timeWindowDays: number;
     promptFocus: string;
+    structuredBrief?: string;
     metrics: ReadonlyArray<{
       recorded_date: string;
       category: string;
@@ -221,35 +260,40 @@ export async function generateHealthInsightWithOllama(
   const safeOrigin = validateLocalOllamaUrl(settings.ollamaBaseUrl);
   const modelName = settings.textModel;
 
-  const metricLines = input.metrics
-    .slice(0, 120)
-    .map(
-      (m) =>
-        `- ${m.recorded_date} | ${m.category} | ${m.metric_name}: ${m.metric_value} ${m.unit}` +
-        (m.ref_low != null || m.ref_high != null
-          ? ` (ref ${m.ref_low ?? '?'}–${m.ref_high ?? '?'})`
-          : ''),
-    )
-    .join('\n');
-
-  const encounterLines = input.encounters
-    .slice(0, 40)
-    .map((e) => `- ${e.service_date} | ${e.category} | ${e.service_description}`)
-    .join('\n');
-
   const systemPrompt =
-    'You are a personal health data analyst running 100% locally. Summarize longitudinal vitals, workouts, lab trends, and clinical visit timelines clearly in concise markdown. Highlight out-of-range biomarkers and actionable questions for the next doctor visit. Do not diagnose.';
+    'You are a personal health data analyst running 100% locally. Interpret the pre-computed statistical baselines, healthy/BMI ranges, trend slopes, cross-metric correlations, and clinical encounters into clear, actionable markdown with 3 short sections: Key Findings, Cross-Metric Patterns, and Questions for Your Next Doctor Visit. Cite exact numbers from the brief. Do not diagnose.';
 
-  const userPrompt = [
-    `Focus: ${input.promptFocus}`,
-    `Window: Last ${input.timeWindowDays} days`,
-    '',
-    'Longitudinal Metrics:',
-    metricLines || '(None recorded in this window)',
-    '',
-    'Clinical Encounters:',
-    encounterLines || '(None recorded in this window)',
-  ].join('\n');
+  let userPrompt: string;
+  if (input.structuredBrief && input.structuredBrief.trim().length > 0) {
+    userPrompt = [`Focus: ${input.promptFocus}`, '', input.structuredBrief].join('\n');
+  } else {
+    const metricLines = input.metrics
+      .slice(0, 120)
+      .map(
+        (m) =>
+          `- ${m.recorded_date} | ${m.category} | ${m.metric_name}: ${m.metric_value} ${m.unit}` +
+          (m.ref_low != null || m.ref_high != null
+            ? ` (ref ${m.ref_low ?? '?'}–${m.ref_high ?? '?'})`
+            : ''),
+      )
+      .join('\n');
+
+    const encounterLines = input.encounters
+      .slice(0, 40)
+      .map((e) => `- ${e.service_date} | ${e.category} | ${e.service_description}`)
+      .join('\n');
+
+    userPrompt = [
+      `Focus: ${input.promptFocus}`,
+      `Window: Last ${input.timeWindowDays} days`,
+      '',
+      'Longitudinal Metrics:',
+      metricLines || '(None recorded in this window)',
+      '',
+      'Clinical Encounters:',
+      encounterLines || '(None recorded in this window)',
+    ].join('\n');
+  }
 
   const resp = await fetch(`${safeOrigin}/api/chat`, {
     method: 'POST',
@@ -257,6 +301,10 @@ export async function generateHealthInsightWithOllama(
     body: JSON.stringify({
       model: modelName,
       stream: false,
+      options: {
+        num_ctx: 8192,
+        temperature: 0.2,
+      },
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },

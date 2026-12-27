@@ -102,7 +102,7 @@ export function AppShell({
         : 'bg-[#FEF2F2] text-[#B91C1C]';
 
   return (
-    <div className="min-h-dvh bg-[#F7F8F9] pb-20 md:flex md:pb-0">
+    <div className="min-h-dvh bg-[#F7F8F9] md:flex">
       {/* Desktop Sidebar */}
       <aside className="no-print hidden w-64 shrink-0 flex-col border-r border-[#E2E6EC] bg-white md:flex">
         <div className="flex h-16 items-center gap-2.5 border-b border-[#E2E6EC] px-5">
@@ -255,32 +255,6 @@ export function AppShell({
           {children}
         </main>
       </div>
-
-      {/* Mobile Bottom Navigation */}
-      <nav
-        className="no-print fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 border-t border-[#E2E6EC] bg-white md:hidden"
-        aria-label="Mobile navigation"
-      >
-        {NAV_ITEMS.filter((item) =>
-          ['/', '/import', '/encounters', '/analytics', '/settings'].includes(item.href),
-        ).map((item) => {
-          const Icon = item.icon;
-          const active =
-            item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              className={`flex flex-col items-center justify-center gap-1 py-2 text-xs font-medium ${
-                active ? 'text-[#0F5132]' : 'text-[#475569]'
-              }`}
-            >
-              <Icon className="h-4 w-4" />
-              <span className="truncate max-w-[64px]">{item.label.split(' ')[0]}</span>
-            </Link>
-          );
-        })}
-      </nav>
     </div>
   );
 }

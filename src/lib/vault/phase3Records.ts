@@ -184,8 +184,20 @@ export interface CreateMetricInput extends LongitudinalMetricPayload {
 }
 
 const METRICS_PAGE_SIZE = 1000;
+const METRICS_PARALLEL_PAGES = 5;
 const METRICS_BATCH_SIZE = 200;
 const METRICS_BATCH_MAX_ATTEMPTS = 3;
+
+// In-memory cache keyed by active DEK (automatically GC'd on lock/sign-out)
+const metricsMemoryCache = new WeakMap<CryptoKey, Map<string, LongitudinalMetric[]>>();
+
+export function invalidateMetricsCache(dek: CryptoKey | null | undefined, householdId?: string): void {
+  if (!dek) return;
+  const byHh = metricsMemoryCache.get(dek);
+  if (!byHh) return;
+  if (householdId) byHh.delete(householdId);
+  else byHh.clear();
+}
 
 function isTransientBatchError(message: string): boolean {
   const lower = message.toLowerCase();
@@ -242,29 +254,83 @@ export async function listDecryptedMetrics(
   supabase: SupabaseClient,
   householdId: string,
   dek: CryptoKey,
+  options?: {
+    forceRefresh?: boolean;
+    onChunk?: (metricsSoFar: LongitudinalMetric[], totalCount: number | null) => void;
+  },
 ): Promise<LongitudinalMetric[]> {
-  const results: LongitudinalMetric[] = [];
-  let offset = 0;
+  if (!options?.forceRefresh) {
+    const cached = metricsMemoryCache.get(dek)?.get(householdId);
+    if (cached) {
+      options?.onChunk?.(cached, cached.length);
+      return cached;
+    }
+  }
 
-  while (true) {
-    const { data, error } = await supabase
+  const fetchPage = async (from: number, to: number, withCount: boolean) => {
+    const { data, error, count } = await supabase
       .from('longitudinal_metrics')
-      .select('*')
+      .select('*', withCount ? { count: 'exact' } : undefined)
       .eq('household_id', householdId)
       .order('recorded_date', { ascending: false })
       .order('id', { ascending: true })
-      .range(offset, offset + METRICS_PAGE_SIZE - 1);
-
+      .range(from, to);
     if (error) throw new Error(error.message);
-    const rows = (data ?? []) as LongitudinalMetricRow[];
-    if (rows.length === 0) break;
+    return {
+      rows: (data ?? []) as LongitudinalMetricRow[],
+      count: typeof count === 'number' ? count : null,
+    };
+  };
 
-    const decryptedPage = await decryptMetricRows(rows, dek);
-    results.push(...decryptedPage);
-
-    if (rows.length < METRICS_PAGE_SIZE) break;
-    offset += rows.length;
+  const first = await fetchPage(0, METRICS_PAGE_SIZE - 1, true);
+  if (first.rows.length === 0) {
+    return [];
   }
+
+  const results: LongitudinalMetric[] = await decryptMetricRows(first.rows, dek);
+  const totalCount = first.count;
+  options?.onChunk?.([...results], totalCount);
+
+  if (first.rows.length >= METRICS_PAGE_SIZE) {
+    if (totalCount !== null && totalCount > METRICS_PAGE_SIZE) {
+      const offsets: number[] = [];
+      for (let off = METRICS_PAGE_SIZE; off < totalCount; off += METRICS_PAGE_SIZE) {
+        offsets.push(off);
+      }
+
+      for (let i = 0; i < offsets.length; i += METRICS_PARALLEL_PAGES) {
+        const wave = offsets.slice(i, i + METRICS_PARALLEL_PAGES);
+        const pages = await Promise.all(
+          wave.map(async (off) => {
+            const page = await fetchPage(off, off + METRICS_PAGE_SIZE - 1, false);
+            return decryptMetricRows(page.rows, dek);
+          }),
+        );
+        for (const dec of pages) {
+          results.push(...dec);
+        }
+        options?.onChunk?.([...results], totalCount);
+      }
+    } else {
+      let offset = first.rows.length;
+      while (true) {
+        const page = await fetchPage(offset, offset + METRICS_PAGE_SIZE - 1, false);
+        if (page.rows.length === 0) break;
+        const decryptedPage = await decryptMetricRows(page.rows, dek);
+        results.push(...decryptedPage);
+        options?.onChunk?.([...results], totalCount);
+        if (page.rows.length < METRICS_PAGE_SIZE) break;
+        offset += page.rows.length;
+      }
+    }
+  }
+
+  let byHh = metricsMemoryCache.get(dek);
+  if (!byHh) {
+    byHh = new Map();
+    metricsMemoryCache.set(dek, byHh);
+  }
+  byHh.set(householdId, results);
 
   return results;
 }

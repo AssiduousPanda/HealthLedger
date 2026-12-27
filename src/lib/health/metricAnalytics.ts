@@ -50,6 +50,7 @@ export interface MetricSnapshotCard {
   category: string;
   unit: string;
   latestValue: number;
+  latestDisplay?: string;
   latestDate: string;
   readingCount: number;
   baselineMean30d: number | null;
@@ -364,9 +365,12 @@ export function computeVitalsSnapshot(
 
   const cards: MetricSnapshotCard[] = [];
   for (const [metricName, list] of byName.entries()) {
-    const analysis = computeMetricSeriesAnalysis(list, '1M', prefs);
+    // Only analyze the most recent 65 readings for the 1M snapshot + 30d baseline
+    // so 5,000+ day histories render snapshot cards in <1ms.
+    const recentSlice = list.length > 65 ? list.slice(0, 65) : list;
+    const analysis = computeMetricSeriesAnalysis(recentSlice, '1M', prefs);
     if (!analysis) continue;
-    const latestRow = list.reduce((a, b) =>
+    const latestRow = recentSlice.reduce((a, b) =>
       a.recorded_date >= b.recorded_date ? a : b,
     );
     cards.push({
@@ -375,7 +379,7 @@ export function computeVitalsSnapshot(
       unit: analysis.unit,
       latestValue: analysis.latestValue,
       latestDate: analysis.latestDate,
-      readingCount: analysis.totalReadingsAllTime,
+      readingCount: list.length,
       baselineMean30d: analysis.baselineMean30d,
       deltaVsBaseline: analysis.deltaVsBaseline,
       deltaPctVsBaseline: analysis.deltaPctVsBaseline,
@@ -388,17 +392,60 @@ export function computeVitalsSnapshot(
 
   const preferredOrder = [
     'Weight',
+    'Blood Pressure',
     'Resting Heart Rate',
     'HRV',
     'VO2 Max',
-    'Blood Pressure (Systolic)',
-    'Blood Pressure (Diastolic)',
     'Blood Oxygen (SpO2)',
     'Daily Steps',
     'Active Energy',
     'Workout Minutes',
     'Respiratory Rate',
   ];
+
+  // Combine Blood Pressure (Systolic) + Blood Pressure (Diastolic) into a single Blood Pressure card
+  const sysIdx = cards.findIndex((c) => c.metricName === 'Blood Pressure (Systolic)');
+  const diaIdx = cards.findIndex((c) => c.metricName === 'Blood Pressure (Diastolic)');
+  if (sysIdx !== -1 && diaIdx !== -1) {
+    const sys = cards[sysIdx];
+    const dia = cards[diaIdx];
+    const worseTone =
+      sys.status.tone === 'alert' || dia.status.tone === 'alert'
+        ? 'alert'
+        : sys.status.tone === 'watch' || dia.status.tone === 'watch'
+          ? 'watch'
+          : sys.status.tone;
+    const combinedLabel =
+      worseTone === 'optimal'
+        ? 'Normal (<120/80)'
+        : worseTone === 'alert'
+          ? 'Elevated / High'
+          : 'Above 120/80';
+    const combinedCard: MetricSnapshotCard = {
+      metricName: 'Blood Pressure',
+      category: sys.category,
+      unit: 'mmHg',
+      latestValue: sys.latestValue,
+      latestDisplay: `${sys.latestValue} / ${dia.latestValue}`,
+      latestDate: sys.latestDate >= dia.latestDate ? sys.latestDate : dia.latestDate,
+      readingCount: Math.max(sys.readingCount, dia.readingCount),
+      baselineMean30d: sys.baselineMean30d,
+      deltaVsBaseline: sys.deltaVsBaseline,
+      deltaPctVsBaseline: sys.deltaPctVsBaseline,
+      zScore: sys.zScore,
+      status: { tone: worseTone, label: combinedLabel },
+      range: sys.range,
+      sparkline: sys.sparkline,
+    };
+    // Remove individual systolic/diastolic cards and insert combined card
+    const filtered = cards.filter(
+      (c) =>
+        c.metricName !== 'Blood Pressure (Systolic)' &&
+        c.metricName !== 'Blood Pressure (Diastolic)',
+    );
+    cards.length = 0;
+    cards.push(combinedCard, ...filtered);
+  }
 
   cards.sort((a, b) => {
     const ia = preferredOrder.indexOf(a.metricName);

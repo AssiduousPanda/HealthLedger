@@ -23,6 +23,7 @@ import {
   parseAppleHealthExportFile,
   type AppleHealthParseSummary,
 } from '@/lib/health/appleHealthExport';
+import { buildStructuredHealthBrief } from '@/lib/health/insightFeatures';
 import { computeVitalsSnapshot } from '@/lib/health/metricAnalytics';
 import {
   loadHealthProfilePreferences,
@@ -38,6 +39,7 @@ import {
   deleteInsight,
   deleteMetric,
   importPendingHealthKitItems,
+  invalidateMetricsCache,
   listDecryptedInsights,
   listDecryptedMetrics,
   saveEncryptedInsight,
@@ -49,6 +51,55 @@ import type {
   LongitudinalMetric,
 } from '@/types/database';
 
+function renderInlineBold(text: string): React.ReactNode {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold" style={{ color: 'var(--text-ink)' }}>
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+function FormattedInsightMarkdown({ markdown }: { markdown: string }) {
+  const lines = markdown.split(/\r?\n/);
+  return (
+    <div className="space-y-1.5 text-sm leading-relaxed" style={{ color: 'var(--text-ink)' }}>
+      {lines.map((rawLine, idx) => {
+        const line = rawLine.trim();
+        if (!line) return <div key={idx} className="h-1" />;
+        if (line.startsWith('### ')) {
+          return (
+            <h4 key={idx} className="pt-2 text-sm font-semibold" style={{ color: 'var(--text-ink)' }}>
+              {renderInlineBold(line.slice(4))}
+            </h4>
+          );
+        }
+        if (line.startsWith('## ') || line.startsWith('# ')) {
+          return (
+            <h3 key={idx} className="pt-2 text-base font-semibold" style={{ color: 'var(--text-ink)' }}>
+              {renderInlineBold(line.replace(/^#+\s*/, ''))}
+            </h3>
+          );
+        }
+        if (line.startsWith('- ') || line.startsWith('* ')) {
+          return (
+            <div key={idx} className="flex gap-2 pl-2">
+              <span style={{ color: 'var(--accent-primary)' }}>•</span>
+              <span>{renderInlineBold(line.slice(2))}</span>
+            </div>
+          );
+        }
+        return <p key={idx}>{renderInlineBold(line)}</p>;
+      })}
+    </div>
+  );
+}
+
 export default function HealthInsightsPage() {
   const { household, user, profile, dek, hmacKey, refreshAccountState } = useVault();
   const [metrics, setMetrics] = useState<LongitudinalMetric[]>([]);
@@ -56,6 +107,9 @@ export default function HealthInsightsPage() {
   const [insights, setInsights] = useState<LocalAiInsight[]>([]);
   const [pendingHkCount, setPendingHkCount] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [historyProgress, setHistoryProgress] = useState<{ loaded: number; total: number | null } | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [originUrl, setOriginUrl] = useState('https://healthledger-vault.vercel.app');
@@ -97,31 +151,54 @@ export default function HealthInsightsPage() {
   );
   const [generating, setGenerating] = useState(false);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (forceRefresh = false) => {
     if (!household || !dek || !hmacKey) return;
     setLoading(true);
     setError(null);
     try {
       const supabase = getSupabaseBrowserClient();
-      const [mList, eList, iList, hkPending] = await Promise.all([
-        listDecryptedMetrics(supabase, household.id, dek),
-        listDecryptedEncounters(supabase, { householdId: household.id, dek, hmacKey }),
+      const metricsPromise = listDecryptedMetrics(supabase, household.id, dek, {
+        forceRefresh,
+        onChunk: (partial, totalCount) => {
+          setMetrics(partial);
+          setLoading(false);
+          setSelectedMetricName((prev) =>
+            prev && partial.some((m) => m.metric_name === prev)
+              ? prev
+              : partial[0]?.metric_name ?? '',
+          );
+          if (totalCount !== null && partial.length < totalCount) {
+            setHistoryProgress({ loaded: partial.length, total: totalCount });
+          } else {
+            setHistoryProgress(null);
+          }
+        },
+      });
+
+      const [mList, iList, hkPending] = await Promise.all([
+        metricsPromise,
         listDecryptedInsights(supabase, household.id, dek),
         countPendingHealthKitInbox(supabase, household.id),
       ]);
       setMetrics(mList);
-      setEncounters(eList);
       setInsights(iList);
       setPendingHkCount(hkPending);
+      setHistoryProgress(null);
       setSelectedMetricName((prev) =>
         prev && mList.some((m) => m.metric_name === prev)
           ? prev
           : mList[0]?.metric_name ?? '',
       );
+
+      // Load encounters in the background (only needed for AI insights)
+      void listDecryptedEncounters(supabase, { householdId: household.id, dek, hmacKey })
+        .then((eList) => setEncounters(eList))
+        .catch(() => {});
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load health metrics');
     } finally {
       setLoading(false);
+      setHistoryProgress(null);
     }
   }, [dek, hmacKey, household]);
 
@@ -246,10 +323,11 @@ export default function HealthInsightsPage() {
         },
       );
       setHkPreview(null);
+      invalidateMetricsCache(dek, household.id);
       setNotice(
         `Encrypted and imported ${total.toLocaleString()} daily Apple Health metrics into your vault.`,
       );
-      await loadData();
+      await loadData(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to import Apple Health metrics';
       if (savedSoFar > 0) {
@@ -271,15 +349,30 @@ export default function HealthInsightsPage() {
     [healthPrefs, metrics],
   );
 
-  const metricNames = useMemo(() => {
-    const set = new Set(metrics.map((m) => m.metric_name));
-    return Array.from(set).sort();
+  const hasCombinedBp = useMemo(() => {
+    let hasSys = false;
+    let hasDia = false;
+    for (const m of metrics) {
+      if (m.metric_name === 'Blood Pressure (Systolic)') hasSys = true;
+      else if (m.metric_name === 'Blood Pressure (Diastolic)') hasDia = true;
+      if (hasSys && hasDia) return true;
+    }
+    return false;
   }, [metrics]);
 
-  const chartMetrics = useMemo(
-    () => metrics.filter((m) => m.metric_name === selectedMetricName),
-    [metrics, selectedMetricName],
-  );
+  const chartMetrics = useMemo(() => {
+    if (selectedMetricName === 'Blood Pressure' && hasCombinedBp) {
+      return metrics.filter((m) => m.metric_name === 'Blood Pressure (Systolic)');
+    }
+    return metrics.filter((m) => m.metric_name === selectedMetricName);
+  }, [hasCombinedBp, metrics, selectedMetricName]);
+
+  const secondaryChartMetrics = useMemo(() => {
+    if (selectedMetricName === 'Blood Pressure' && hasCombinedBp) {
+      return metrics.filter((m) => m.metric_name === 'Blood Pressure (Diastolic)');
+    }
+    return undefined;
+  }, [hasCombinedBp, metrics, selectedMetricName]);
 
   async function handleImportHealthKit() {
     if (!household || !user || !dek) return;
@@ -288,8 +381,9 @@ export default function HealthInsightsPage() {
     try {
       const supabase = getSupabaseBrowserClient();
       const count = await importPendingHealthKitItems(supabase, household, user.id, dek);
+      invalidateMetricsCache(dek, household.id);
       setNotice(`Decrypted and imported ${count} Apple HealthKit metrics into your vault.`);
-      await loadData();
+      await loadData(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'HealthKit import failed');
     }
@@ -315,8 +409,9 @@ export default function HealthInsightsPage() {
         ref_high: mRefHigh.trim() === '' ? null : Number(mRefHigh),
       });
       setMValue('');
+      invalidateMetricsCache(dek, household.id);
       setSelectedMetricName(mName.trim());
-      await loadData();
+      await loadData(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save metric');
     }
@@ -335,10 +430,18 @@ export default function HealthInsightsPage() {
       const recentMetrics = metrics.filter((m) => m.recorded_date >= cutoff);
       const recentEncounters = encounters.filter((enc) => enc.service_date >= cutoff);
 
+      const brief = buildStructuredHealthBrief(
+        recentMetrics,
+        recentEncounters,
+        healthPrefs,
+        windowDays,
+      );
+
       const settings = loadLocalAiSettings();
       const { modelName, markdown } = await generateHealthInsightWithOllama(settings, {
         timeWindowDays: windowDays,
         promptFocus,
+        structuredBrief: brief.briefMarkdown,
         metrics: recentMetrics,
         encounters: recentEncounters,
       });
@@ -423,26 +526,19 @@ export default function HealthInsightsPage() {
           </section>
         )}
 
-        {/* Trend Chart + Metric Selector */}
+        {/* Trend Chart */}
         <section className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <Activity className="h-5 w-5 text-[#0F5132]" />
               <h2 className="text-lg font-semibold text-[#0F172A]">Encrypted metric trends</h2>
+              {historyProgress && (
+                <span className="text-xs tabular-nums text-[#475569]">
+                  Loading history ({historyProgress.loaded.toLocaleString()}
+                  {historyProgress.total ? ` / ${historyProgress.total.toLocaleString()}` : ''})...
+                </span>
+              )}
             </div>
-            {metricNames.length > 0 && (
-              <select
-                value={selectedMetricName}
-                onChange={(e) => setSelectedMetricName(e.target.value)}
-                className="rounded-lg border border-[#E2E6EC] bg-white px-3 py-2 text-sm text-[#0F172A]"
-              >
-                {metricNames.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            )}
           </div>
 
           {loading ? (
@@ -453,6 +549,7 @@ export default function HealthInsightsPage() {
             <MetricTrendChart
               title={selectedMetricName || 'Health Metrics'}
               metrics={chartMetrics}
+              secondaryMetrics={secondaryChartMetrics}
               prefs={healthPrefs}
               onSavePrefs={handleSaveHealthPrefs}
             />
@@ -787,12 +884,92 @@ export default function HealthInsightsPage() {
 
         {/* Local Ollama Health Insights */}
         <section className="rounded-xl border border-[#E2E6EC] bg-white p-6 space-y-4">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-5 w-5 text-[#0F5132]" />
-            <h2 className="text-lg font-semibold text-[#0F172A]">
-              Local Ollama longitudinal insights
-            </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-5 w-5 text-[#0F5132]" />
+              <h2 className="text-lg font-semibold text-[#0F172A]">
+                Local Ollama longitudinal insights
+              </h2>
+            </div>
+            <span className="text-xs text-[#475569]">
+              Pre-computes 30d baselines, healthy/BMI ranges, and cross-metric correlations locally
+            </span>
           </div>
+
+          <details className="rounded-lg border border-[#E2E6EC] bg-[#F7F8F9] p-3.5 text-xs">
+            <summary className="cursor-pointer font-medium text-[#0F172A]">
+              Personal health context (stored locally, included in AI prompts)
+            </summary>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label className="block font-medium text-[#0F172A]">Birth year (opt.)</label>
+                <input
+                  type="number"
+                  min={1900}
+                  max={2026}
+                  placeholder="e.g. 1988"
+                  value={healthPrefs.birthYear ?? ''}
+                  onChange={(e) => {
+                    const val = e.target.value.trim() === '' ? null : Number(e.target.value);
+                    handleSaveHealthPrefs({
+                      ...healthPrefs,
+                      birthYear: val !== null && Number.isFinite(val) ? val : null,
+                    });
+                  }}
+                  className="mt-1 w-full rounded-md border border-[#E2E6EC] bg-white px-2.5 py-1.5 tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-[#0F172A]">Biological sex (opt.)</label>
+                <select
+                  value={healthPrefs.biologicalSex ?? ''}
+                  onChange={(e) =>
+                    handleSaveHealthPrefs({
+                      ...healthPrefs,
+                      biologicalSex:
+                        e.target.value === 'female' ||
+                        e.target.value === 'male' ||
+                        e.target.value === 'other'
+                          ? e.target.value
+                          : null,
+                    })
+                  }
+                  className="mt-1 w-full rounded-md border border-[#E2E6EC] bg-white px-2.5 py-1.5"
+                >
+                  <option value="">Prefer not to say</option>
+                  <option value="female">Female</option>
+                  <option value="male">Male</option>
+                  <option value="other">Other</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-[#0F172A]">Health goals (opt.)</label>
+                <input
+                  type="text"
+                  placeholder="e.g. Lower resting HR, 150-155 lb"
+                  value={healthPrefs.healthGoals ?? ''}
+                  onChange={(e) =>
+                    handleSaveHealthPrefs({ ...healthPrefs, healthGoals: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-md border border-[#E2E6EC] bg-white px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-[#0F172A]">
+                  Medications / conditions (opt.)
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. None, or levothyroxine"
+                  value={healthPrefs.medicationsNotes ?? ''}
+                  onChange={(e) =>
+                    handleSaveHealthPrefs({ ...healthPrefs, medicationsNotes: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-md border border-[#E2E6EC] bg-white px-2.5 py-1.5"
+                />
+              </div>
+            </div>
+          </details>
 
           <form onSubmit={handleGenerateInsight} className="grid gap-4 sm:grid-cols-4 text-sm items-end">
             <div>
@@ -854,9 +1031,7 @@ export default function HealthInsightsPage() {
                       <Trash2 className="h-4 w-4" />
                     </button>
                   </div>
-                  <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed text-[#0F172A]">
-                    {ins.insight_markdown}
-                  </pre>
+                  <FormattedInsightMarkdown markdown={ins.insight_markdown} />
                 </article>
               ))}
             </div>
@@ -898,7 +1073,8 @@ export default function HealthInsightsPage() {
                             if (!household) return;
                             const supabase = getSupabaseBrowserClient();
                             await deleteMetric(supabase, household.id, m.id);
-                            await loadData();
+                            invalidateMetricsCache(dek, household.id);
+                            await loadData(true);
                           }}
                           className="text-[#475569] hover:text-[#B91C1C]"
                           aria-label="Delete metric"
