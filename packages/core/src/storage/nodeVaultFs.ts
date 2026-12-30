@@ -37,7 +37,10 @@ function writeAtomicSync(absTarget: string, bytes: Uint8Array): void {
 }
 
 export class NodeFsVaultStorageAdapter implements VaultStorageAdapter {
-  constructor(private readonly rootDir: string) {
+  private readonly rootDir: string;
+
+  constructor(rootDir: string) {
+    this.rootDir = rootDir;
     fs.mkdirSync(rootDir, { recursive: true });
   }
 
@@ -95,7 +98,10 @@ export class NodeFsVaultStorageAdapter implements VaultStorageAdapter {
 }
 
 export class NodeFsExternalTrustStore implements ExternalTrustStore {
-  constructor(private readonly trustRootDir: string) {
+  private readonly trustRootDir: string;
+
+  constructor(trustRootDir: string) {
+    this.trustRootDir = trustRootDir;
     fs.mkdirSync(trustRootDir, { recursive: true });
   }
 

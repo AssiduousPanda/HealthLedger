@@ -196,16 +196,34 @@ export class VaultEngine {
   commandLog: DiscoveredCommandRecord[] = [];
   blobsMeta: ManifestBlobEntry[] = [];
 
+  readonly storage: VaultStorageAdapter;
+  readonly trustStore: ExternalTrustStore;
+  readonly sqliteFactory: SqliteDriverFactory;
+  readonly deviceId: string;
+  public keyring: KeyringJsonV6;
+  readonly subkeys: VaultSubkeys;
+  public db: SqliteDriver;
+  public desktopSecretsEnvelope: Uint8Array<ArrayBuffer>;
+
   constructor(
-    readonly storage: VaultStorageAdapter,
-    readonly trustStore: ExternalTrustStore,
-    readonly sqliteFactory: SqliteDriverFactory,
-    readonly deviceId: string,
-    public keyring: KeyringJsonV6,
-    readonly subkeys: VaultSubkeys,
-    public db: SqliteDriver,
-    public desktopSecretsEnvelope: Uint8Array<ArrayBuffer>,
-  ) {}
+    storage: VaultStorageAdapter,
+    trustStore: ExternalTrustStore,
+    sqliteFactory: SqliteDriverFactory,
+    deviceId: string,
+    keyring: KeyringJsonV6,
+    subkeys: VaultSubkeys,
+    db: SqliteDriver,
+    desktopSecretsEnvelope: Uint8Array<ArrayBuffer>,
+  ) {
+    this.storage = storage;
+    this.trustStore = trustStore;
+    this.sqliteFactory = sqliteFactory;
+    this.deviceId = deviceId;
+    this.keyring = keyring;
+    this.subkeys = subkeys;
+    this.db = db;
+    this.desktopSecretsEnvelope = desktopSecretsEnvelope;
+  }
 
   get householdId(): string {
     return this.keyring.householdId;

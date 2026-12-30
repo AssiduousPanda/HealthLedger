@@ -18,6 +18,7 @@
     "setup": "node scripts/setup.mjs",
     "setup:check": "node scripts/setup.mjs --check",
     "db:push": "npx supabase db push",
+    "migrate:v1-to-v2": "node tools/migrate_v1_to_v2.mjs",
     "desktop:prepare": "node desktop/prepare-standalone.mjs",
     "desktop:dev": "electron .",
     "desktop:build": "node desktop/prepare-standalone.mjs && electron-builder --win --config electron-builder.yml --publish never"

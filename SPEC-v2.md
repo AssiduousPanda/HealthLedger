@@ -35,6 +35,7 @@
 | **ChatGPT R3-P0-2 (`R5_2`):** Setting `expenses.base_obligation_cents = 0` bypassed `expense_items` cap | Added nonnegative `CHECK` constraints (`base_obligation_cents >= 0`, `reimbursed_elsewhere_cents >= 0`, `itemized_deducted_cents >= 0`, `patient_responsibility_cents >= 0`) and removed `base_obligation_cents > 0` exemptions. |
 | **ChatGPT R3 Bonus (`R5_4`, `PG1`–`PG7`):** Refund floor; strict 1-household-per-project RPC; `M0` PG gate | Added `PAYMENT_TOTAL_BELOW_ACTIVE_REFUNDS`; tightened `bootstrap_household()` to enforce 1 household per Supabase project; **Claude executed 44/44 PostgreSQL 16.16 assertions (`PG1`–`PG7`)**. |
 | **Claude R5 Final Freeze Fix (`R6_1`, `R6_2`):** Orphaned HSA-card correction could hide a second uncorrected card swipe; ambiguous revert order; lost-phone project rollover wording | Added `trg_card_corr_alloc_guard` + `trg_card_corr_flag_guard` + `pt.payment_status = 'paid'` defense-in-depth in `CARD_CORRECTION_MISSING_ALLOCATION` and `card_corrections` CTE (`R6_1`); replaced `"children-first"` in §6.2 & `trg_batch_revert_soft_delete` with explicit **dependency-safe topological revert order** (`R6_2`); updated §4.1.1 lost-phone remediation to create a **new Supabase project** and delete the old project. |
+| **M2 Pre-Sync Addendum (Claude R6 Review):** Remove `pgcrypto` dependency; crash-safe Storage UUID cast; Free-Tier pause-slot cutover & dynamic PWA URL | Replaced `extensions.digest(v_raw, 'sha256')` + `pgcrypto` in §6.5 with built-in `pg_catalog.sha256(v_raw)` + explicit `grant usage on schema public`; wrapped `storage.objects` `phi_member_all` UUID cast in a crash-safe `CASE WHEN` regex guard (+ malformed-path check in `PG7` & `PUBLIC` execute revocation check in `PG1`); documented runtime QR `syncUrl` + `connect-src https://*.supabase.co` CSP in §3.3; updated §4.1.1 lost-phone rollover and §10/§12 cutover to use **Supabase Free-Tier pause-slot replacement** (keeping unprefixed `public.*` + `'phi-vault'` canonical across all installs). |
 
 ---
 
@@ -109,7 +110,7 @@
 * **Stack & Hosting:** Standard **Vite + React 19 + TypeScript + Tailwind + `sqlite-wasm`** compiled to static `dist/` (zero server runtime, zero API routes, zero secrets on web host). Deployed to **Vercel Static (`outputDirectory: "dist"` → `*.vercel.app`)** — or drop-in Cloudflare Pages / Netlify — giving isolated per-project HTTPS origin (avoiding shared `<user>.github.io`).
 * **Why Supabase (not Neon):** 1 free Supabase project bundles Postgres + Private Storage (`phi-vault`) + Auth (Neon is Postgres-only).
 * **Platform Compatibility:** **iOS 17.0+** for `X25519` locked capture / passphrase unlock; **iOS 18.0+** required for WebAuthn PRF biometric unlock (probed before enrollment). Home-Screen install gate (`display-mode: standalone`) + `navigator.storage.persist()`.
-* **1-QR Setup:** Copies `{ syncUrl, publishableKey, householdId, inboxPubKeyX25519B64 }` and pins `inbox_pk` locally. User signs in once with the same Supabase account, enters Master Passphrase once to unwrap `HMK`, verifies `keyring.json` `HMAC`, and saves their device PRF wrap **locally on the phone only** (never writing back to `keyring.json`!).
+* **1-QR Setup:** Copies `{ syncUrl, publishableKey, householdId, inboxPubKeyX25519B64 }` and pins `inbox_pk` locally. User signs in once with the same Supabase account, enters Master Passphrase once to unwrap `HMK`, verifies `keyring.json` `HMAC`, and saves their device PRF wrap **locally on the phone only** (never writing back to `keyring.json`!). Both `syncUrl` and `publishableKey` come strictly from runtime QR/setup state (zero build-time hardcoded project URL), and the static PWA's Content-Security-Policy uses `connect-src https://*.supabase.co` so rolling over to a new Supabase project URL requires zero code changes or PWA rebuilds.
 
 ---
 
@@ -128,7 +129,12 @@
 
 #### 4.1.1 ADR — 1Password-Style Single-Account / Single-`HMK` Boundary & Lost-Phone Action
 We intentionally use **1 Supabase login + 1 `HMK` + 1 `X25519` mail-slot keypair** (rather than 2 email accounts, 4 asymmetric keypairs, and duplicate mobile blob trees) to avoid 20-year PKI lockout risk and self-hosting complexity. Cloud breaches reveal zero PHI identically; `pending_inbox` requires human `/import` review; `inbox_pk` is pinned by QR / `HMAC`-verified `keyring.json`.
-* **Lost / Stolen Phone Remediation (Explicit):** Even while locked, a lost phone's saved Supabase session holds account privileges on Storage/tables until revoked. Immediately: **(1)** use Supabase **Sign Out All Other Sessions** + **change Supabase password**, and **(2)** if device unlock compromise is suspected, decrypt locally on Desktop into a **fresh vault** (`new household_id`, `new HMK`, `new Recovery Key`) connected to a **new Supabase project**, then delete the old Supabase project (since `bootstrap_household()` strictly locks one household per project and revokes direct `households` deletion).
+* **Lost / Stolen Phone Remediation (Explicit — Free-Tier Pause-Slot Rollover):** Even while locked, a lost phone's saved Supabase session holds account privileges on Storage/tables until revoked. Execute in order:
+  1. Use Supabase **Sign Out All Other Sessions** and **rotate the Supabase account password**.
+  2. Verify the local Desktop `VaultDirectory` (including all document blobs); if device unlock compromise is suspected, re-encrypt locally into a **fresh vault** (`new household_id`, `new HMK`, `new Recovery Key`).
+  3. **Pause** the compromised Supabase project (immediately taking its API/tokens offline and freeing an active Free-Tier slot, since paused projects do not count toward Supabase's 2-active-free-projects limit).
+  4. Create a **new Supabase project** (fresh URL, API keys, and JWT signing secret), apply `0001_v2_sync.sql` verbatim, bootstrap with the new `household_id` and `HMK`, push, and verify from a clean second read.
+  5. Delete the paused old Supabase project and clear the PWA origin's site data on any controlled device before scanning the new 1-QR setup code.
 
 ### 4.2 Single-Writer `keys/keyring.json` (Desktop Writes Only!)
 ```json
@@ -1640,7 +1646,8 @@ Immutable `chk-<seq_10pad>-<checkpoint_id>.enc` (`HLV2 Kind=2`), rolling-3 reten
 ### 6.5 Hardened 5-Table Supabase SQL (`bootstrap_household` + `update_keyring` + Hash-CAS RPC — Fixes `R3-B1`!)
 
 ```sql
-create extension if not exists "pgcrypto";
+-- Built-in pg_catalog.sha256() is used below (zero pgcrypto / extensions schema dependency).
+grant usage on schema public to authenticated;
 
 -- SETUP REQUIREMENT: Disable public signups (enable_signup = false) in Supabase Auth
 -- immediately after creating the owner account!
@@ -1783,7 +1790,7 @@ begin
       raise exception 'ENVELOPE_IDENTITY_MISMATCH';
     end if;
 
-    v_actual_sha := encode(extensions.digest(v_raw, 'sha256'), 'hex');
+    v_actual_sha := encode(pg_catalog.sha256(v_raw), 'hex');
     if v_actual_sha <> lower(v_cmd->>'envelope_sha256') then
       raise exception 'ENVELOPE_HASH_MISMATCH';
     end if;
@@ -1848,9 +1855,24 @@ create policy inbox_member_all on public.pending_inbox for all to authenticated 
 
 -- Private Storage Bucket ('phi-vault', public = false)
 -- Paths: <hh>/blobs/<2ch>/<uuid>.enc | <hh>/checkpoints/<chk>.enc | <hh>/inbox/<id>.enc | <hh>/secrets/desktop_secrets.enc
+-- Crash-safe CASE WHEN prevents 22P02 ::uuid cast errors on malformed or non-UUID folder paths.
 create policy phi_member_all on storage.objects for all to authenticated
-  using (bucket_id = 'phi-vault' and public.is_household_member(((storage.foldername(name))[1])::uuid))
-  with check (bucket_id = 'phi-vault' and public.is_household_member(((storage.foldername(name))[1])::uuid));
+  using (
+    case
+      when bucket_id = 'phi-vault'
+       and (storage.foldername(name))[1] ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      then public.is_household_member(((storage.foldername(name))[1])::uuid)
+      else false
+    end
+  )
+  with check (
+    case
+      when bucket_id = 'phi-vault'
+       and (storage.foldername(name))[1] ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      then public.is_household_member(((storage.foldername(name))[1])::uuid)
+      else false
+    end
+  );
 ```
 
 ---
@@ -1876,6 +1898,7 @@ Pure TS `src/core/` + `vault.worker.ts` & `ingest.worker.ts` + domain-scoped `sr
 * Reads paginated live `v1` Supabase (all 13 tables + blobs) or `v1` `.hlvault.zip`, parsing decimals as strings.
 * **Checkpoint-Bootstrapped Genesis (`R3-B4`):** Writes migrated state directly into a **`seq = 0` genesis checkpoint (`chk-00000000-<id>.enc`)** and calls `bootstrap_household(id, 'CHECKPOINT_GENESIS:<sha256>', keyring, inbox_pk)` — never pushing a giant >1 MiB command!
 * **Two-Tier Gate:** Raw Accounting Parity (`diff == 0`) + reviewed Rule-Upgrade Delta Report. `v1` stays sole writer during burn-in.
+* **Free-Tier Pause-Slot Burn-In & Cutover:** Because Supabase Free Tier allows 2 *active* projects and **paused projects do not count toward the limit**, `v2` never co-hosts inside the `v1` database and keeps unprefixed `public.*` + `'phi-vault'` canonical for every install. Run `M3`–`M4` locally on Windows Desktop (`Tier 0`) and develop `M5` against `supabase start`. At `M6` cutover: drain `v1` `pending_inbox`, stop `v1` writes (and disable the `v1` Vercel keepalive cron), export and test-restore a final `v1` `.hlvault.zip` cold backup (never relying on Supabase pause retention — treat the pause window conservatively as ≤90 days), run the final `M2` migration passing both Tier-1 and Tier-2 gates, **pause** the `v1` Supabase project (freeing an active slot while keeping `v1` intact for 1-click rollback), create a fresh `v2` Supabase project with §6.5 verbatim, push `seq = 0`, burn in, and delete paused `v1` once `v2` and `.hlvault2.zip` recovery are verified. *(Alternatively, if simultaneous live cloud/iPhone burn-in while `v1` remains active writer is desired, temporarily pause the second unrelated free project during burn-in, then delete `v1` and resume the second project at cutover.)*
 
 ---
 
@@ -1899,7 +1922,7 @@ Pure TS `src/core/` + `vault.worker.ts` & `ingest.worker.ts` + domain-scoped `sr
 | **M3 — Desktop UI & UX Completeness** | Document-first flow, 3-badge model, `"Needs Attention"` (incl. stale COB & unlinked draws), `"Why This Number"` drawer, Reimbursement Planner, 3 themes, `.hlvault2.zip`, optional Shortcut watch folder. | Everyday desktop use with zero cloud accounts. |
 | **M4 — Worker Ingestion & Provenance** | Modular parser registry, `Windows.Media.Ocr` + version provenance, `<DocumentPreview>` `bbox` overlays, golden corpus, gated Ollama. | E1–E7 / L1–L4 corpus passes; zero UI freeze on 15-PDF batch scan. |
 | **M5 — Hardened Supabase Sync & Vercel Static PWA** | `0001_v2_sync.sql` (`PG1`–`PG7` re-run in CI), rolling-3 checkpoints, Cloud-Only Recovery drill, Vercel Static PWA, Home-Screen gate, iOS 17/18 PRF probe, 1-QR setup & locked `X25519` outbox. | Second user & second household rejected (`PROJECT_ALREADY_CLAIMED`); bad `envelope_sha256` rejected; offline iPhone verified. |
-| **M6 — Burn-In, Optional Direct-Rust FHIR / ONNX OCR & Cutover** | Optional `TauriRustFhirTransport` + optional ONNX `RapidOCR` pack, 2-week burn-in, final `v1` freeze migration, merge `v2` → `main` (`v2.0.0`). | Clean `recover_vault.py` drill against production `v2` backup. |
+| **M6 — Burn-In, Optional Direct-Rust FHIR / ONNX OCR & Cutover** | Optional `TauriRustFhirTransport` + optional ONNX `RapidOCR` pack, 2-week burn-in, pause-slot `v1 → v2` Supabase project cutover (`v1` paused for rollback, deleted after verification), final `v1` freeze migration, merge `v2` → `main` (`v2.0.0`). | Clean `recover_vault.py` drill against production `v2` backup. |
 
 ---
 
@@ -1929,10 +1952,10 @@ Pure TS `src/core/` + `vault.worker.ts` & `ingest.worker.ts` + domain-scoped `sr
   * `R6_2`: Topological `trg_batch_revert_soft_delete` cleanly reverts a batch combining itemized expenses, a payment + refund, an HSA-card correction, and a `reallocate_out` + replacement line; reverting a batch whose HSA-card payment carries an active correction from a *later* un-reverted batch aborts cleanly (`ALLOCATION_BELOW_CARD_CORRECTIONS` / `PAYMENT_HAS_CARD_CORRECTIONS`).
 
 ### A.2 Postgres 16.16 RLS & RPC Attack Assertions (44 / 44 Verified by Claude; Re-Run in `M5` CI vs. Live Supabase)
-* `PG1` (**24 / 24**): `anon` denied on all 5 tables and all RPCs.
+* `PG1` (**24 / 24**): `anon` denied on all 5 tables and all RPCs (`PUBLIC` default `EXECUTE` revoked on all `public` RPCs/helpers, with explicit `GRANT`s exposing only intended verbs to `authenticated`).
 * `PG2` (**5 / 5**): Second authenticated user calling `bootstrap_household()` raises `PROJECT_ALREADY_CLAIMED`; **already-authenticated owner calling `bootstrap_household()` with a second `p_id` also raises `PROJECT_ALREADY_CLAIMED`** (idempotent retry allowed only for same `p_id` by owner); direct `INSERT` into `household_members` denied.
 * `PG3` (**4 / 4**): Owner direct `UPDATE public.households SET latest_seq = 999` or direct `INSERT`/`UPDATE`/`DELETE` on `vault_commands` denied (no grant/policy).
 * `PG4` (**2 / 2**): `update_keyring()` with stale `p_expected` raises `KEYRING_VERSION_CONFLICT`.
 * `PG5` (**1 / 1**): `push_vault_commands()` with valid `envelope_b64` + wrong `envelope_sha256` raises `ENVELOPE_HASH_MISMATCH`.
 * `PG6` (**2 / 2**): Idempotent retry with identical `command_id` + `envelope_sha256` succeeds without advancing `latest_seq`.
-* `PG7` (**6 / 6**): Second authenticated non-member denied `INSERT`/`DELETE` on `vault_checkpoints` and denied `SELECT`/`INSERT`/`UPDATE`/`DELETE` on `pending_inbox` by RLS (`is_household_member(household_id)`). *(Plus 3 extra stranger attacks — storage write, push, keyring update — refused.)*
+* `PG7` (**6 / 6**): Second authenticated non-member denied `INSERT`/`DELETE` on `vault_checkpoints` and denied `SELECT`/`INSERT`/`UPDATE`/`DELETE` on `pending_inbox` by RLS (`is_household_member(household_id)`); malformed non-UUID `storage.objects` paths (e.g. `not-a-uuid/blob.enc`, root `.emptyFolderPlaceholder`) deny cleanly (`false`) without raising `22P02 invalid input syntax for type uuid`. *(Plus 3 extra stranger attacks — storage write, push, keyring update — refused.)*
