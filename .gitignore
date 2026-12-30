@@ -9,6 +9,7 @@
 /out/
 /build/
 /dist-desktop/
+/dist-recovery/
 next-env.d.ts
 
 # Env files
