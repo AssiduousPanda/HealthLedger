@@ -211,6 +211,7 @@ VaultDirectory/ (or root of .hlvault2.zip)
   "checkpointSeq": 1,
   "checkpointId": "<uuid-v4>",
   "checkpointSha256": "<sha256 hex of checkpoint .enc file>",
+  "checkpointCommandHash": "<optional: latest command envelope_sha256 at checkpointSeq > 0; defaults to CHECKPOINT_GENESIS:<checkpointSha256>>",
   "commandFiles": [
     {
       "path": "commands/<deviceId>/cmd-0000000002-<commandId>.enc",

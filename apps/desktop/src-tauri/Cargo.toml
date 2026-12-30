@@ -1,0 +1,18 @@
+[package]
+name = "healthledger-vault-desktop"
+version = "2.0.0-alpha.1"
+description = "Thin Tauri v2 Windows host for HealthLedger Vault v2"
+edition = "2021"
+
+[lib]
+name = "healthledger_vault_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }

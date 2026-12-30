@@ -30,6 +30,12 @@ export interface RowMutation {
   after?: Record<string, SqlValue>;
 }
 
+export interface BatchPartMeta {
+  targetBatchId: string;
+  partIndex: number;
+  partCount: number;
+}
+
 export interface VaultCommandPayloadV2 {
   format: 'HLV2-CMD';
   version: 2;
@@ -40,6 +46,8 @@ export interface VaultCommandPayloadV2 {
   prevCommandHash: string;
   commandType: string;
   createdAt: string;
+  batchMeta?: BatchPartMeta;
+  domainSummary?: Record<string, unknown>;
   writeSet: RowMutation[];
 }
 
@@ -72,6 +80,7 @@ export interface VaultManifestV2 {
   checkpointSeq: number;
   checkpointId: string;
   checkpointSha256: string;
+  checkpointCommandHash?: string;
   commandFiles: ManifestCommandEntry[];
   blobs: ManifestBlobEntry[];
   manifestHmacB64: string;
@@ -454,7 +463,7 @@ export async function restoreVaultOffline(params: {
   });
 
   // Verify hash-chained tail commands strictly in order
-  let expectedPrevHash = `CHECKPOINT_GENESIS:${chkSha}`;
+  let expectedPrevHash = manifest.checkpointCommandHash ?? `CHECKPOINT_GENESIS:${chkSha}`;
   let expectedSeq = manifest.checkpointSeq + 1;
   const replayedCommands: VaultCommandPayloadV2[] = [];
 

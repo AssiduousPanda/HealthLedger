@@ -11,6 +11,8 @@ const eslintConfig = [
       'out/**',
       'build/**',
       'dist-desktop/**',
+      'dist-recovery/**',
+      'apps/desktop/src-tauri/target/**',
       'public/pdf.worker.min.mjs',
       'public/tesseract/**',
     ],

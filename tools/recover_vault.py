@@ -469,7 +469,7 @@ def recover_vault(source: Path, out_dir: Path, recovery_key: str | None, passphr
     conn = sqlite3.connect(str(db_path))
     try:
         conn.execute("PRAGMA foreign_keys = ON")
-        prev_hash = f"CHECKPOINT_GENESIS:{chk_sha}"
+        prev_hash = manifest.get("checkpointCommandHash") or f"CHECKPOINT_GENESIS:{chk_sha}"
         expected_seq = int(manifest["checkpointSeq"]) + 1
         for entry in manifest["commandFiles"]:
             if int(entry["seq"]) != expected_seq or entry["prevCommandHash"] != prev_hash:
