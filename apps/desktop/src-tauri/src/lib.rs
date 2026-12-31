@@ -1,8 +1,80 @@
+use serde::Serialize;
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use tauri::Manager;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{Manager, State};
 use uuid::Uuid;
+
+#[derive(Default)]
+struct ApprovedPaths(Mutex<HashSet<PathBuf>>);
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CloudPathCheck {
+    is_cloud_synced: bool,
+    provider: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WatchFolderFileEntry {
+    file_name: String,
+    byte_size: u64,
+}
+
+const ALLOWED_WATCH_EXTENSIONS: &[&str] = &[
+    "pdf", "png", "jpg", "jpeg", "webp", "csv", "xlsx", "xml", "zip",
+];
+
+fn normalize_path_for_allowlist(path: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return canon;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        if let Ok(parent_canon) = fs::canonicalize(parent) {
+            return parent_canon.join(name);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn approve_path(state: &State<ApprovedPaths>, path: &Path) {
+    let norm = normalize_path_for_allowlist(path);
+    if let Ok(mut set) = state.0.lock() {
+        set.insert(norm);
+    }
+}
+
+fn ensure_approved(state: &State<ApprovedPaths>, path: &Path) -> Result<PathBuf, String> {
+    let norm = normalize_path_for_allowlist(path);
+    let set = state.0.lock().map_err(|_| "ApprovedPaths lock poisoned".to_string())?;
+    if !set.contains(&norm) {
+        return Err("PATH_NOT_APPROVED: select this path via the native picker first".to_string());
+    }
+    Ok(norm)
+}
+
+fn detect_cloud_provider(path_str: &str) -> Option<String> {
+    let lower = path_str.replace('\\', "/").to_lowercase();
+    let checks = [
+        ("onedrive", "OneDrive"),
+        ("dropbox", "Dropbox"),
+        ("google drive", "Google Drive"),
+        ("googledrive", "Google Drive"),
+        ("my drive", "Google Drive"),
+        ("iclouddrive", "iCloud Drive"),
+        ("icloud drive", "iCloud Drive"),
+    ];
+    for (needle, label) in checks {
+        if lower.contains(needle) {
+            return Some(label.to_string());
+        }
+    }
+    None
+}
 
 fn validate_rel_path(raw: &str) -> Result<PathBuf, String> {
     let cleaned = raw.replace('\\', "/");
@@ -172,9 +244,156 @@ fn trust_delete_file(app: tauri::AppHandle, rel_path: String) -> Result<(), Stri
     Ok(())
 }
 
+#[tauri::command]
+fn dialog_pick_directory(state: State<ApprovedPaths>, title: Option<String>) -> Result<Option<String>, String> {
+    let mut dlg = rfd::FileDialog::new();
+    if let Some(t) = title {
+        dlg = dlg.set_title(t);
+    }
+    let picked = dlg.pick_folder();
+    if let Some(ref p) = picked {
+        approve_path(&state, p);
+    }
+    Ok(picked.map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+fn dialog_pick_open_file(
+    state: State<ApprovedPaths>,
+    title: Option<String>,
+    filter_name: Option<String>,
+    extensions: Vec<String>,
+) -> Result<Option<String>, String> {
+    let mut dlg = rfd::FileDialog::new();
+    if let Some(t) = title {
+        dlg = dlg.set_title(t);
+    }
+    if !extensions.is_empty() {
+        let refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+        dlg = dlg.add_filter(filter_name.unwrap_or_else(|| "Files".to_string()), &refs);
+    }
+    let picked = dlg.pick_file();
+    if let Some(ref p) = picked {
+        approve_path(&state, p);
+    }
+    Ok(picked.map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+fn dialog_pick_save_file(
+    state: State<ApprovedPaths>,
+    title: Option<String>,
+    default_name: String,
+    extensions: Vec<String>,
+) -> Result<Option<String>, String> {
+    let mut dlg = rfd::FileDialog::new().set_file_name(default_name);
+    if let Some(t) = title {
+        dlg = dlg.set_title(t);
+    }
+    if !extensions.is_empty() {
+        let refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+        dlg = dlg.add_filter("Backup Archive", &refs);
+    }
+    let picked = dlg.save_file();
+    if let Some(ref p) = picked {
+        approve_path(&state, p);
+    }
+    Ok(picked.map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+fn host_read_approved_file(state: State<ApprovedPaths>, file_path: String) -> Result<Vec<u8>, String> {
+    let norm = ensure_approved(&state, Path::new(&file_path))?;
+    fs::read(&norm).map_err(|e| format!("host_read_approved_file failed: {e}"))
+}
+
+#[tauri::command]
+fn host_write_approved_file(state: State<ApprovedPaths>, file_path: String, bytes: Vec<u8>) -> Result<(), String> {
+    let norm = ensure_approved(&state, Path::new(&file_path))?;
+    write_atomic(&norm, &bytes)
+}
+
+#[tauri::command]
+fn watch_folder_check_cloud_path(folder_path: String) -> CloudPathCheck {
+    let provider = detect_cloud_provider(&folder_path);
+    CloudPathCheck {
+        is_cloud_synced: provider.is_some(),
+        provider,
+    }
+}
+
+#[tauri::command]
+fn watch_folder_list_files(state: State<ApprovedPaths>, folder_path: String) -> Result<Vec<WatchFolderFileEntry>, String> {
+    let folder = ensure_approved(&state, Path::new(&folder_path))?;
+    let mut out = Vec::new();
+    for entry in fs::read_dir(&folder).map_err(|e| format!("read_dir failed: {e}"))? {
+        let entry = entry.map_err(|e| format!("dir entry error: {e}"))?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !ALLOWED_WATCH_EXTENSIONS.contains(&ext.as_str()) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.contains(".tmp-") {
+            continue;
+        }
+        let meta = fs::metadata(&path).map_err(|e| format!("metadata failed: {e}"))?;
+        out.push(WatchFolderFileEntry {
+            file_name: name,
+            byte_size: meta.len(),
+        });
+    }
+    out.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+    Ok(out)
+}
+
+#[tauri::command]
+fn watch_folder_read_file(state: State<ApprovedPaths>, folder_path: String, file_name: String) -> Result<Vec<u8>, String> {
+    let folder = ensure_approved(&state, Path::new(&folder_path))?;
+    let target = resolve_inside(&folder, &file_name)?;
+    fs::read(&target).map_err(|e| format!("watch_folder_read_file failed: {e}"))
+}
+
+#[tauri::command]
+fn watch_folder_complete_file(
+    state: State<ApprovedPaths>,
+    folder_path: String,
+    file_name: String,
+    action: String,
+) -> Result<(), String> {
+    let folder = ensure_approved(&state, Path::new(&folder_path))?;
+    let src = resolve_inside(&folder, &file_name)?;
+    if !src.exists() {
+        return Ok(());
+    }
+    match action.as_str() {
+        "delete" => fs::remove_file(&src).map_err(|e| format!("delete failed: {e}")),
+        "archive" => {
+            let imported_dir = folder.join("imported");
+            fs::create_dir_all(&imported_dir).map_err(|e| format!("mkdir failed: {e}"))?;
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let safe_name = src.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+            let dst = imported_dir.join(format!("{ts}_{safe_name}"));
+            fs::rename(&src, &dst).map_err(|e| format!("archive rename failed: {e}"))
+        }
+        other => Err(format!("Unsupported watch folder action: {other}")),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(ApprovedPaths::default())
         .invoke_handler(tauri::generate_handler![
             vault_read_file,
             vault_write_file_atomic,
@@ -184,7 +403,47 @@ pub fn run() {
             trust_read_file,
             trust_write_file_atomic,
             trust_delete_file,
+            dialog_pick_directory,
+            dialog_pick_open_file,
+            dialog_pick_save_file,
+            host_read_approved_file,
+            host_write_approved_file,
+            watch_folder_check_cloud_path,
+            watch_folder_list_files,
+            watch_folder_read_file,
+            watch_folder_complete_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running HealthLedger Vault desktop host");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_path_traversal_and_drive_paths() {
+        assert!(validate_rel_path("../secret.txt").is_err());
+        assert!(validate_rel_path("a/../../b").is_err());
+        assert!(validate_rel_path("/etc/passwd").is_err());
+        assert!(validate_rel_path("C:\\Windows\\win.ini").is_err());
+        assert!(validate_rel_path("blobs/ab/file.enc").is_ok());
+    }
+
+    #[test]
+    fn detects_cloud_synced_watch_folders() {
+        assert_eq!(
+            detect_cloud_provider("C:\\Users\\alice\\OneDrive\\Shortcuts").as_deref(),
+            Some("OneDrive")
+        );
+        assert_eq!(
+            detect_cloud_provider("C:\\Users\\alice\\Dropbox\\Bills").as_deref(),
+            Some("Dropbox")
+        );
+        assert_eq!(
+            detect_cloud_provider("G:\\My Drive\\Inbox").as_deref(),
+            Some("Google Drive")
+        );
+        assert_eq!(detect_cloud_provider("C:\\LocalDrop\\Bills"), None);
+    }
 }

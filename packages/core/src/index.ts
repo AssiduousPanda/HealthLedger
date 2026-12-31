@@ -13,6 +13,8 @@ export * from './engine/forkResolver';
 export * from './engine/batchRevert';
 export * from './engine/domainCommands';
 export * from './worker/vaultWorkerProtocol';
+export * from './worker/workerStorageBridge';
+export * from './worker/vaultWorkerRuntime';
 export * from './migration/v1Types';
 export * from './migration/decimal';
 export * from './migration/v1Crypto';

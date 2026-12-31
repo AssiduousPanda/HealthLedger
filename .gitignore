@@ -11,6 +11,8 @@
 /dist-desktop/
 /dist-recovery/
 /apps/desktop/src-tauri/target/
+/apps/desktop/dist/*
+!/apps/desktop/dist/.gitkeep
 next-env.d.ts
 
 # Env files
