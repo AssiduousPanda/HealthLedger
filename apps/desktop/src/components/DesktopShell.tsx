@@ -2,21 +2,42 @@ import type { ReactNode } from 'react';
 import { Lock } from 'lucide-react';
 import { useVaultSession } from '../worker/vaultClient';
 
-export type DesktopTabId = 'overview' | 'backup' | 'settings';
+export type DesktopTabId =
+  | 'attention'
+  | 'expenses'
+  | 'payments'
+  | 'hsa'
+  | 'household'
+  | 'simulator'
+  | 'health'
+  | 'backup'
+  | 'settings';
 
 interface DesktopShellProps {
   activeTab: DesktopTabId;
   onSelectTab: (tab: DesktopTabId) => void;
+  attentionCount?: number;
   children: ReactNode;
 }
 
 const NAV_ITEMS: Array<{ id: DesktopTabId; label: string }> = [
-  { id: 'overview', label: 'Overview' },
-  { id: 'backup', label: 'Backup and drill' },
+  { id: 'attention', label: 'Attention' },
+  { id: 'expenses', label: 'Expenses' },
+  { id: 'payments', label: 'Payments' },
+  { id: 'hsa', label: 'HSA' },
+  { id: 'household', label: 'Household' },
+  { id: 'simulator', label: 'Plans' },
+  { id: 'health', label: 'Health' },
+  { id: 'backup', label: 'Backup' },
   { id: 'settings', label: 'Settings' },
 ];
 
-export function DesktopShell({ activeTab, onSelectTab, children }: DesktopShellProps) {
+export function DesktopShell({
+  activeTab,
+  onSelectTab,
+  attentionCount = 0,
+  children,
+}: DesktopShellProps) {
   const session = useVaultSession();
 
   const statusLabel =
@@ -40,35 +61,36 @@ export function DesktopShell({ activeTab, onSelectTab, children }: DesktopShellP
           borderBottom: '1px solid var(--border-hairline)',
         }}
       >
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-6 px-5">
-          <div className="flex items-center gap-6">
+        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-5">
+          <div className="flex min-w-0 items-center gap-5">
             <span className="text-base font-bold tracking-tight whitespace-nowrap">
               HealthLedger Vault
             </span>
-            <nav aria-label="Primary" className="flex items-center gap-1">
+            <nav aria-label="Primary" className="flex items-center gap-0.5 overflow-x-auto">
               {NAV_ITEMS.map((item) => {
                 const active = activeTab === item.id;
+                const showCount = item.id === 'attention' && attentionCount > 0;
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => onSelectTab(item.id)}
                     aria-current={active ? 'page' : undefined}
-                    className="hl-transition rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap"
+                    className="hl-transition rounded-md px-2.5 py-1.5 text-sm font-medium whitespace-nowrap"
                     style={{
                       backgroundColor: active ? 'var(--bg-subtle)' : 'transparent',
                       color: active ? 'var(--text-ink)' : 'var(--text-muted)',
                     }}
                   >
-                    {item.label}
+                    {showCount ? `${item.label} (${attentionCount})` : item.label}
                   </button>
                 );
               })}
             </nav>
           </div>
 
-          <div className="flex items-center gap-4 text-sm">
-            <span className="hidden tabular-nums sm:inline" style={{ color: 'var(--text-muted)' }}>
+          <div className="flex shrink-0 items-center gap-3 text-sm">
+            <span className="hidden tabular-nums xl:inline" style={{ color: 'var(--text-muted)' }}>
               Seq {session.seq}, {statusLabel}
             </span>
             <button
@@ -82,13 +104,13 @@ export function DesktopShell({ activeTab, onSelectTab, children }: DesktopShellP
               }}
             >
               <Lock size={14} />
-              Lock vault
+              Lock
             </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-5 py-7">{children}</main>
+      <main className="mx-auto max-w-7xl px-5 py-6">{children}</main>
     </div>
   );
 }

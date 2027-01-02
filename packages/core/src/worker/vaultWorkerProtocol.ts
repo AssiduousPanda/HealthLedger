@@ -6,6 +6,7 @@
 import type { LocalDevicePrfRecord } from '../crypto/prfWrap';
 import type { ForkInfo, VaultEngineStatus, WaitingForSyncInfo } from '../engine/commandEngine';
 import type { SubstantiationSummaryRow } from '../engine/domainCommands';
+import type { TailCommandSummary } from '../engine/m3bCommands';
 import type { V1ToV2MigrationResult, V1UnlockCredential } from '../migration/v1Types';
 import type { RowMutation, SqlValue } from '../recovery/offlineVault';
 import type { ExternalTrustStateV2, ForkResolutionIntentV2 } from '../storage/vaultFs';
@@ -100,7 +101,10 @@ export interface WriteBlobAndCommitParams {
   filename: string;
   mimeType: string;
   documentedAmountCents?: number | null;
-  linkTarget?: { targetType: 'expense' | 'payment' | 'plan'; targetId: string };
+  linkTarget?: {
+    targetType: 'expense' | 'episode' | 'payment' | 'plan' | 'distribution' | 'correction';
+    targetId: string;
+  };
 }
 
 export interface BackupVerifySummary {
@@ -167,6 +171,29 @@ export type VaultWorkerRequest =
       op: 'verify_backup_zip';
       zipBytes: Uint8Array;
       credential: { mode: 'passphrase'; passphrase: string } | { mode: 'recovery'; recoveryKey: string };
+    }
+  | { kind?: 'vault_req'; id: string; op: 'list_tail_commands'; limit?: number }
+  | {
+      kind?: 'vault_req';
+      id: string;
+      op: 'revert_import_batch';
+      batchId: string;
+      allowDistributionRevert?: boolean;
+    }
+  | {
+      kind?: 'vault_req';
+      id: string;
+      op: 'merge_persons';
+      sourcePersonId: string;
+      targetPersonId: string;
+    }
+  | {
+      kind?: 'vault_req';
+      id: string;
+      op: 'export_irs_audit_zip';
+      taxYear?: number | 'all';
+      hsaAccountId?: string;
+      label?: string;
     };
 
 export type VaultWorkerResponse =
@@ -294,5 +321,41 @@ export type VaultWorkerResponse =
       ok: true;
       op: 'verify_backup_zip';
       summary: BackupVerifySummary;
+    }
+  | {
+      kind?: 'vault_res';
+      id: string;
+      ok: true;
+      op: 'list_tail_commands';
+      commands: TailCommandSummary[];
+    }
+  | {
+      kind?: 'vault_res';
+      id: string;
+      ok: true;
+      op: 'revert_import_batch';
+      partCount: number;
+      resumedFromPart: number;
+      revertedAt: string;
+    }
+  | {
+      kind?: 'vault_res';
+      id: string;
+      ok: true;
+      op: 'merge_persons';
+      rePointedCount: number;
+      mergedAliases: string[];
+      seq: number;
+    }
+  | {
+      kind?: 'vault_res';
+      id: string;
+      ok: true;
+      op: 'export_irs_audit_zip';
+      zipBytes: Uint8Array;
+      filename: string;
+      expenseCount: number;
+      distributionCount: number;
+      documentCount: number;
     }
   | { kind?: 'vault_res'; id: string; ok: false; error: string };

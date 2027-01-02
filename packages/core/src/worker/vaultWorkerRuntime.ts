@@ -35,6 +35,7 @@ import type {
   VaultWorkerRequest,
   VaultWorkerResponse,
 } from './vaultWorkerProtocol';
+import { handleM3bWorkerRequest } from './vaultWorkerM3bHandlers';
 import { createWorkerSideStorageAdapters } from './workerStorageBridge';
 
 const READ_ONLY_MUTATION_KEYWORDS =
@@ -565,6 +566,13 @@ export function attachVaultWorkerRuntime(opts: AttachVaultWorkerRuntimeOptions):
         } finally {
           verifyDb.close();
         }
+      }
+
+      case 'list_tail_commands':
+      case 'revert_import_batch':
+      case 'merge_persons':
+      case 'export_irs_audit_zip': {
+        return handleM3bWorkerRequest(req, requireEngine(), emitChanged);
       }
     }
   };

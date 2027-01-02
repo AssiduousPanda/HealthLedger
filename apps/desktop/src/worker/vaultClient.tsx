@@ -23,6 +23,7 @@ import {
   type OpenVaultWorkerParams,
   type RowMutation,
   type SqlValue,
+  type TailCommandSummary,
   type VaultEngineStatus,
   type VaultStorageAdapter,
   type VaultWorkerBroadcastEvent,
@@ -181,6 +182,28 @@ export interface VaultSessionState {
     zipBytes: Uint8Array,
     credential: { mode: 'passphrase'; passphrase: string } | { mode: 'recovery'; recoveryKey: string },
   ) => Promise<BackupVerifySummary>;
+  readBlob: (blobId: string) => Promise<Uint8Array>;
+  undo: (commandId: string) => Promise<number>;
+  listTailCommands: (limit?: number) => Promise<TailCommandSummary[]>;
+  revertImportBatch: (
+    batchId: string,
+    allowDistributionRevert?: boolean,
+  ) => Promise<{ partCount: number; revertedAt: string }>;
+  mergePersons: (
+    sourcePersonId: string,
+    targetPersonId: string,
+  ) => Promise<{ rePointedCount: number; mergedAliases: string[]; seq: number }>;
+  exportIrsAuditZip: (opts?: {
+    taxYear?: number | 'all';
+    hsaAccountId?: string;
+    label?: string;
+  }) => Promise<{
+    zipBytes: Uint8Array;
+    filename: string;
+    expenseCount: number;
+    distributionCount: number;
+    documentCount: number;
+  }>;
 }
 
 const VaultSessionContext = createContext<VaultSessionState | null>(null);
@@ -448,6 +471,84 @@ export function VaultProvider({ children }: { children: ReactNode }) {
     [client],
   );
 
+  const readBlob = useCallback(
+    async (blobId: string) => {
+      const res = await client.request<Extract<VaultWorkerResponse, { ok: true; op: 'read_blob' }>>({
+        op: 'read_blob',
+        blobId,
+      });
+      return res.bytes;
+    },
+    [client],
+  );
+
+  const undo = useCallback(
+    async (commandId: string) => {
+      const res = await client.request<Extract<VaultWorkerResponse, { ok: true; op: 'undo' }>>({
+        op: 'undo',
+        commandId,
+      });
+      return res.seq;
+    },
+    [client],
+  );
+
+  const listTailCommands = useCallback(
+    async (limit = 25) => {
+      const res = await client.request<Extract<VaultWorkerResponse, { ok: true; op: 'list_tail_commands' }>>({
+        op: 'list_tail_commands',
+        limit,
+      });
+      return res.commands;
+    },
+    [client],
+  );
+
+  const revertImportBatch = useCallback(
+    async (batchId: string, allowDistributionRevert?: boolean) => {
+      const res = await client.request<Extract<VaultWorkerResponse, { ok: true; op: 'revert_import_batch' }>>({
+        op: 'revert_import_batch',
+        batchId,
+        allowDistributionRevert,
+      });
+      return { partCount: res.partCount, revertedAt: res.revertedAt };
+    },
+    [client],
+  );
+
+  const mergePersons = useCallback(
+    async (sourcePersonId: string, targetPersonId: string) => {
+      const res = await client.request<Extract<VaultWorkerResponse, { ok: true; op: 'merge_persons' }>>({
+        op: 'merge_persons',
+        sourcePersonId,
+        targetPersonId,
+      });
+      return {
+        rePointedCount: res.rePointedCount,
+        mergedAliases: res.mergedAliases,
+        seq: res.seq,
+      };
+    },
+    [client],
+  );
+
+  const exportIrsAuditZip = useCallback(
+    async (opts?: { taxYear?: number | 'all'; hsaAccountId?: string; label?: string }) => {
+      const res = await client.request<Extract<VaultWorkerResponse, { ok: true; op: 'export_irs_audit_zip' }>>({
+        op: 'export_irs_audit_zip',
+        ...opts,
+      });
+      return {
+        zipBytes: res.zipBytes,
+        filename: res.filename,
+        expenseCount: res.expenseCount,
+        distributionCount: res.distributionCount,
+        documentCount: res.documentCount,
+      };
+    },
+    [client],
+  );
+
   return (
     <VaultSessionContext.Provider
       value={{
@@ -476,6 +577,12 @@ export function VaultProvider({ children }: { children: ReactNode }) {
         resolveFork,
         exportBackupZip,
         verifyBackupZip,
+        readBlob,
+        undo,
+        listTailCommands,
+        revertImportBatch,
+        mergePersons,
+        exportIrsAuditZip,
       }}
     >
       {children}

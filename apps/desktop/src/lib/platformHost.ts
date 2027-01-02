@@ -346,25 +346,96 @@ export async function pickOpenZipFile(kind: 'v1' | 'v2'): Promise<{ name: string
 }
 
 export async function saveZipFile(defaultName: string, bytes: Uint8Array): Promise<string | null> {
+  return saveBinaryFile({
+    title: 'Save Encrypted v2 Backup Archive',
+    defaultName,
+    bytes,
+    mimeType: 'application/zip',
+    extensions: ['zip'],
+  });
+}
+
+function inferMimeTypeFromName(fileName: string, fallback = 'application/octet-stream'): string {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.csv')) return 'text/csv';
+  if (lower.endsWith('.txt')) return 'text/plain';
+  if (lower.endsWith('.json')) return 'application/json';
+  return fallback;
+}
+
+export async function pickDocumentFile(
+  title = 'Select Document',
+): Promise<{ name: string; mimeType: string; bytes: Uint8Array<ArrayBuffer> } | null> {
+  if (isTauriRuntime()) {
+    const invoke = getTauriInvoke();
+    const filePath = await invoke<string | null>('dialog_pick_open_file', {
+      title,
+      filterName: 'Documents & Receipts',
+      extensions: ['pdf', 'png', 'jpg', 'jpeg', 'webp', 'csv', 'txt'],
+    });
+    if (!filePath) return null;
+    const raw = await invoke<number[]>('host_read_approved_file', { filePath });
+    const parts = filePath.replaceAll('\\', '/').split('/');
+    const name = parts[parts.length - 1] ?? 'document.bin';
+    return {
+      name,
+      mimeType: inferMimeTypeFromName(name),
+      bytes: toArrayBuffer(new Uint8Array(raw)),
+    };
+  }
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.pdf,.png,.jpg,.jpeg,.webp,.csv,.txt';
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return resolve(null);
+      resolve({
+        name: file.name,
+        mimeType: file.type || inferMimeTypeFromName(file.name),
+        bytes: toArrayBuffer(new Uint8Array(await file.arrayBuffer())),
+      });
+    };
+    input.oncancel = () => resolve(null);
+    input.click();
+  });
+}
+
+export async function saveBinaryFile(params: {
+  title: string;
+  defaultName: string;
+  bytes: Uint8Array;
+  mimeType?: string;
+  extensions?: string[];
+}): Promise<string | null> {
   if (isTauriRuntime()) {
     const invoke = getTauriInvoke();
     const savePath = await invoke<string | null>('dialog_pick_save_file', {
-      title: 'Save Encrypted v2 Backup Archive',
-      defaultName,
-      extensions: ['zip'],
+      title: params.title,
+      defaultName: params.defaultName,
+      extensions: params.extensions ?? [],
     });
     if (!savePath) return null;
-    await invoke('host_write_approved_file', { filePath: savePath, bytes: Array.from(bytes) });
+    await invoke('host_write_approved_file', {
+      filePath: savePath,
+      bytes: Array.from(params.bytes),
+    });
     return savePath;
   }
-  const blob = new Blob([toArrayBuffer(bytes)], { type: 'application/zip' });
+  const blob = new Blob([toArrayBuffer(params.bytes)], {
+    type: params.mimeType ?? 'application/octet-stream',
+  });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = defaultName;
+  a.download = params.defaultName;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return defaultName;
+  return params.defaultName;
 }
 
 export async function checkWatchFolderCloudSync(folderPath: string): Promise<CloudPathCheck> {
