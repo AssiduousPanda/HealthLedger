@@ -1,5 +1,5 @@
 import type { UpsertEncounterInput, UpsertPaymentInput } from '@/lib/vault/records';
-import { providerSimilarityScore } from '@/lib/vault/visitMatcher';
+import { providerSimilarityScore } from '../vault/visitMatcher';
 import type { ClinicalEncounter, PaymentTransaction } from '@/types/database';
 import { inferCategoryFromText } from './claimsCsv';
 import { normalizeDateString, parseCsv, parseCurrencyString } from './csv';

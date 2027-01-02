@@ -1,3 +1,5 @@
+mod ocr;
+
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -280,6 +282,30 @@ fn dialog_pick_open_file(
 }
 
 #[tauri::command]
+fn dialog_pick_open_files(
+    state: State<ApprovedPaths>,
+    title: Option<String>,
+    filter_name: Option<String>,
+    extensions: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let mut dlg = rfd::FileDialog::new();
+    if let Some(t) = title {
+        dlg = dlg.set_title(t);
+    }
+    if !extensions.is_empty() {
+        let refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+        dlg = dlg.add_filter(filter_name.unwrap_or_else(|| "Files".to_string()), &refs);
+    }
+    let picked = dlg.pick_files().unwrap_or_default();
+    let mut out = Vec::with_capacity(picked.len());
+    for p in picked {
+        approve_path(&state, &p);
+        out.push(p.to_string_lossy().into_owned());
+    }
+    Ok(out)
+}
+
+#[tauri::command]
 fn dialog_pick_save_file(
     state: State<ApprovedPaths>,
     title: Option<String>,
@@ -405,9 +431,11 @@ pub fn run() {
             trust_delete_file,
             dialog_pick_directory,
             dialog_pick_open_file,
+            dialog_pick_open_files,
             dialog_pick_save_file,
             host_read_approved_file,
             host_write_approved_file,
+            ocr::ocr_recognize_image,
             watch_folder_check_cloud_path,
             watch_folder_list_files,
             watch_folder_read_file,

@@ -194,6 +194,22 @@ export type VaultWorkerRequest =
       taxYear?: number | 'all';
       hsaAccountId?: string;
       label?: string;
+    }
+  | {
+      kind?: 'vault_req';
+      id: string;
+      op: 'stage_blob';
+      bytes: Uint8Array;
+      blobId?: string;
+    }
+  | {
+      kind?: 'vault_req';
+      id: string;
+      op: 'commit_chunked';
+      commandType: string;
+      writeSet: RowMutation[];
+      batchId?: string;
+      maxMutationsPerPart?: number;
     };
 
 export type VaultWorkerResponse =
@@ -357,5 +373,24 @@ export type VaultWorkerResponse =
       expenseCount: number;
       distributionCount: number;
       documentCount: number;
+    }
+  | {
+      kind?: 'vault_res';
+      id: string;
+      ok: true;
+      op: 'stage_blob';
+      blobId: string;
+      fileHmacHex: string;
+      byteSize: number;
+      paddedByteSize: number;
+    }
+  | {
+      kind?: 'vault_res';
+      id: string;
+      ok: true;
+      op: 'commit_chunked';
+      partCount: number;
+      lastCommandId: string;
+      lastSeq: number;
     }
   | { kind?: 'vault_res'; id: string; ok: false; error: string };

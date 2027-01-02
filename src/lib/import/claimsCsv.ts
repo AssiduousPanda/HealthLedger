@@ -1,4 +1,4 @@
-import { validateEobArithmetic, type EobValidationResult } from '@/lib/ai/eobValidation';
+import { validateEobArithmetic, type EobValidationResult } from '../ai/eobValidation';
 import type { UpsertEncounterInput } from '@/lib/vault/records';
 import type { EncounterCategory } from '@/types/database';
 import { normalizeDateString, parseCsv, parseCurrencyString } from './csv';

@@ -9,18 +9,21 @@ import { ExpensesPanel } from './features/expenses/ExpensesPanel';
 import { HealthPanel } from './features/health/HealthPanel';
 import { HouseholdPanel } from './features/household/HouseholdPanel';
 import { HsaPanel } from './features/hsa/HsaPanel';
+import { ImportQueuePanel } from './features/import/ImportQueuePanel';
 import { VaultOnboardingScreen } from './features/onboarding/VaultOnboardingScreen';
 import { PaymentsPanel } from './features/payments/PaymentsPanel';
 import { SettingsPanel } from './features/settings/SettingsPanel';
 import { SimulatorPanel } from './features/simulator/SimulatorPanel';
 import { formatShortDate } from './lib/money';
 import { applyThemeToDocument, loadTheme, saveTheme, type ThemeId } from './lib/theme';
+import { IngestQueueProvider, useIngestQueue } from './worker/ingestClient';
 import { useVaultQuery, useVaultSession, VaultProvider } from './worker/vaultClient';
 
 const THEME_CYCLE: ThemeId[] = ['stone', 'spruce', 'editorial'];
 
 const TAB_TITLES: Record<DesktopTabId, string> = {
   dashboard: 'Dashboard',
+  import: 'Import Queue',
   expenses: 'Encounters',
   payments: 'Payments',
   hsa: 'HSA & Audit',
@@ -35,6 +38,7 @@ const TAB_TITLES: Record<DesktopTabId, string> = {
 
 function DesktopAppBody() {
   const session = useVaultSession();
+  const ingest = useIngestQueue();
   const [activeTab, setActiveTab] = useState<DesktopTabId>('dashboard');
   const [theme, setTheme] = useState<ThemeId>(() => loadTheme());
   const [searchOpen, setSearchOpen] = useState(false);
@@ -116,6 +120,10 @@ function DesktopAppBody() {
     headerSubtitle = s?.earliest_hsa_date
       ? `HSA Established ${formatShortDate(s.earliest_hsa_date)}`
       : `Local encrypted vault · Seq ${session.seq}`;
+  } else if (activeTab === 'import') {
+    headerSubtitle = ingest.aiConfig.enabled
+      ? `Local OCR active · Ollama (${ingest.aiConfig.textModel})`
+      : 'Local OCR active · Ollama off';
   } else if (activeTab === 'expenses') {
     headerSubtitle = `${totalExp} total · ${readyExp} Audit-Ready · ${needProofExp} Need Proof`;
   } else if (activeTab === 'analytics') {
@@ -169,6 +177,7 @@ function DesktopAppBody() {
         }}
         counts={{
           householdName: s?.household_name ?? 'My Household',
+          importQueueCount: ingest.items.filter((i) => !i.saved).length,
           encountersNeedProof: needProofExp,
           hsaAlerts: Number(s?.hsa_alerts ?? 0),
           duplicateSelfCount: Number(s?.self_count ?? 0),
@@ -182,6 +191,8 @@ function DesktopAppBody() {
             onOpenNeedsProofLedger={openNeedsProofLedger}
             onNavigateTab={(tab) => setActiveTab(tab)}
           />
+        ) : activeTab === 'import' ? (
+          <ImportQueuePanel />
         ) : activeTab === 'expenses' ? (
           <ExpensesPanel
             key={encounterLaunch?.key ?? 'expenses_default'}
@@ -210,7 +221,11 @@ function DesktopAppBody() {
         ) : activeTab === 'backup' ? (
           <BackupSecurityPanel />
         ) : (
-          <SettingsPanel theme={theme} onChangeTheme={(next) => setTheme(saveTheme(next))} />
+          <SettingsPanel
+            theme={theme}
+            onChangeTheme={(next) => setTheme(saveTheme(next))}
+            onOpenImportQueue={() => setActiveTab('import')}
+          />
         )}
       </DesktopShell>
 
@@ -233,7 +248,9 @@ function DesktopAppBody() {
 export function App() {
   return (
     <VaultProvider>
-      <DesktopAppBody />
+      <IngestQueueProvider>
+        <DesktopAppBody />
+      </IngestQueueProvider>
     </VaultProvider>
   );
 }

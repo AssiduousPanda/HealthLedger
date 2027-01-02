@@ -5,10 +5,13 @@
  */
 
 import {
+  DEFAULT_LOCAL_AI_CONFIG_V2,
   type ExternalTrustStateV2,
   type ExternalTrustStore,
   type ForkResolutionIntentV2,
+  type LocalAiConfigV2,
   normalizeVaultRelPath,
+  type OcrWordTokenV2,
   toArrayBuffer,
   type VaultStorageAdapter,
 } from '../../../../packages/core/src/index';
@@ -40,6 +43,7 @@ const KEY_DEVICE_ID = 'hlv2_device_id';
 const KEY_AUTO_LOCK_MINUTES = 'hlv2_auto_lock_minutes';
 const KEY_LAST_DRILL_AT = 'hlv2_last_drill_at';
 const KEY_WATCH_FOLDER = 'hlv2_watch_folder_path';
+const KEY_LOCAL_AI_CONFIG = 'hlv2_local_ai_config';
 
 export function isTauriRuntime(): boolean {
   return Boolean(
@@ -148,6 +152,44 @@ export function saveWatchFolderPath(folderPath: string | null): void {
   } catch {
     // ignore
   }
+}
+
+export function loadLocalAiConfig(): LocalAiConfigV2 {
+  if (typeof window === 'undefined') return { ...DEFAULT_LOCAL_AI_CONFIG_V2 };
+  try {
+    const raw = window.localStorage.getItem(KEY_LOCAL_AI_CONFIG);
+    if (!raw) return { ...DEFAULT_LOCAL_AI_CONFIG_V2 };
+    const parsed = JSON.parse(raw) as Partial<LocalAiConfigV2>;
+    return {
+      enabled: Boolean(parsed.enabled),
+      ollamaBaseUrl:
+        typeof parsed.ollamaBaseUrl === 'string' && parsed.ollamaBaseUrl.trim()
+          ? parsed.ollamaBaseUrl.trim()
+          : DEFAULT_LOCAL_AI_CONFIG_V2.ollamaBaseUrl,
+      textModel:
+        typeof parsed.textModel === 'string' && parsed.textModel.trim()
+          ? parsed.textModel.trim()
+          : DEFAULT_LOCAL_AI_CONFIG_V2.textModel,
+    };
+  } catch {
+    return { ...DEFAULT_LOCAL_AI_CONFIG_V2 };
+  }
+}
+
+export function saveLocalAiConfig(config: LocalAiConfigV2): LocalAiConfigV2 {
+  const normalized: LocalAiConfigV2 = {
+    enabled: Boolean(config.enabled),
+    ollamaBaseUrl: config.ollamaBaseUrl.trim() || DEFAULT_LOCAL_AI_CONFIG_V2.ollamaBaseUrl,
+    textModel: config.textModel.trim() || DEFAULT_LOCAL_AI_CONFIG_V2.textModel,
+  };
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(KEY_LOCAL_AI_CONFIG, JSON.stringify(normalized));
+    } catch {
+      // ignore
+    }
+  }
+  return normalized;
 }
 
 // ============================================================
@@ -362,9 +404,143 @@ function inferMimeTypeFromName(fileName: string, fallback = 'application/octet-s
   if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
   if (lower.endsWith('.webp')) return 'image/webp';
   if (lower.endsWith('.csv')) return 'text/csv';
+  if (lower.endsWith('.xlsx')) {
+    return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  }
+  if (lower.endsWith('.xml')) return 'application/xml';
+  if (lower.endsWith('.zip')) return 'application/zip';
   if (lower.endsWith('.txt')) return 'text/plain';
   if (lower.endsWith('.json')) return 'application/json';
   return fallback;
+}
+
+export interface HostPickedFile {
+  name: string;
+  mimeType: string;
+  bytes: Uint8Array<ArrayBuffer>;
+}
+
+export async function pickImportFiles(title = 'Add Documents to Import Queue'): Promise<HostPickedFile[]> {
+  if (isTauriRuntime()) {
+    const invoke = getTauriInvoke();
+    const paths = await invoke<string[]>('dialog_pick_open_files', {
+      title,
+      filterName: 'Bills, EOBs, Receipts, Plans, CSV/XLSX, Apple Health',
+      extensions: ['pdf', 'png', 'jpg', 'jpeg', 'webp', 'csv', 'xlsx', 'xml', 'zip', 'txt'],
+    });
+    const out: HostPickedFile[] = [];
+    for (const filePath of paths) {
+      const raw = await invoke<number[]>('host_read_approved_file', { filePath });
+      const parts = filePath.replaceAll('\\', '/').split('/');
+      const name = parts[parts.length - 1] ?? 'document.bin';
+      out.push({
+        name,
+        mimeType: inferMimeTypeFromName(name),
+        bytes: toArrayBuffer(new Uint8Array(raw)),
+      });
+    }
+    return out;
+  }
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.accept = '.pdf,.png,.jpg,.jpeg,.webp,.csv,.xlsx,.xml,.zip,.txt';
+    input.onchange = async () => {
+      const list = Array.from(input.files ?? []);
+      const out: HostPickedFile[] = [];
+      for (const file of list) {
+        out.push({
+          name: file.name,
+          mimeType: file.type || inferMimeTypeFromName(file.name),
+          bytes: toArrayBuffer(new Uint8Array(await file.arrayBuffer())),
+        });
+      }
+      resolve(out);
+    };
+    input.oncancel = () => resolve([]);
+    input.click();
+  });
+}
+
+export interface HostOcrImageResult {
+  engine: 'windows_media_ocr' | 'tesseract_js';
+  engineVersion: string;
+  width: number;
+  height: number;
+  text: string;
+  words: OcrWordTokenV2[];
+}
+
+export async function recognizeImageWithHostOcr(imageBytes: Uint8Array): Promise<HostOcrImageResult> {
+  if (isTauriRuntime()) {
+    const res = await getTauriInvoke()<{
+      engine: string;
+      engineVersion: string;
+      width: number;
+      height: number;
+      text: string;
+      words: OcrWordTokenV2[];
+    }>('ocr_recognize_image', { imageBytes: Array.from(imageBytes) });
+    return {
+      engine: 'windows_media_ocr',
+      engineVersion: res.engineVersion,
+      width: res.width,
+      height: res.height,
+      text: res.text,
+      words: res.words,
+    };
+  }
+
+  // Standalone browser dev mode fallback using tesseract.js
+  const blob = new Blob([toArrayBuffer(imageBytes)], { type: 'image/png' });
+  let imgW = 1;
+  let imgH = 1;
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bmp = await createImageBitmap(blob);
+      imgW = Math.max(1, bmp.width);
+      imgH = Math.max(1, bmp.height);
+      bmp.close();
+    } catch {
+      // keep fallback dimensions
+    }
+  }
+  const { createWorker } = await import('tesseract.js');
+  const worker = await createWorker('eng');
+  try {
+    const out = await worker.recognize(blob);
+    const words: OcrWordTokenV2[] = [];
+    const blocks = (out.data as { blocks?: Array<{ paragraphs?: Array<{ lines?: Array<{ words?: Array<{ text?: string; bbox?: { x0: number; y0: number; x1: number; y1: number } }> }> }> }> }).blocks ?? [];
+    for (const blk of blocks) {
+      for (const p of blk.paragraphs ?? []) {
+        for (const ln of p.lines ?? []) {
+          for (const w of ln.words ?? []) {
+            if (!w.text?.trim() || !w.bbox) continue;
+            words.push({
+              text: w.text.trim(),
+              bbox: [
+                Math.max(0, Math.min(1, w.bbox.x0 / imgW)),
+                Math.max(0, Math.min(1, w.bbox.y0 / imgH)),
+                Math.max(0, Math.min(1, w.bbox.x1 / imgW)),
+                Math.max(0, Math.min(1, w.bbox.y1 / imgH)),
+              ],
+            });
+          }
+        }
+      }
+    }
+    return {
+      engine: 'tesseract_js',
+      engineVersion: 'tesseract.js 7.0 (browser fallback)',
+      width: imgW,
+      height: imgH,
+      text: (out.data.text ?? '').trim(),
+      words,
+    };
+  } finally {
+    await worker.terminate();
+  }
 }
 
 export async function pickDocumentFile(

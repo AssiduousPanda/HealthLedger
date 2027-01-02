@@ -9,6 +9,7 @@ import {
   BarChart3,
   CloudOff,
   CreditCard,
+  FileUp,
   FolderOpen,
   GitCompareArrows,
   LayoutDashboard,
@@ -27,6 +28,7 @@ import { useVaultSession } from '../worker/vaultClient';
 
 export type DesktopTabId =
   | 'dashboard'
+  | 'import'
   | 'expenses'
   | 'payments'
   | 'hsa'
@@ -40,6 +42,7 @@ export type DesktopTabId =
 
 export interface ShellCounts {
   householdName: string;
+  importQueueCount?: number;
   encountersNeedProof: number;
   hsaAlerts: number;
   duplicateSelfCount: number;
@@ -95,6 +98,15 @@ export function DesktopShell({
     {
       label: 'Ledger & Tax',
       items: [
+        {
+          id: 'import',
+          label: 'Import Queue',
+          icon: FileUp,
+          badge:
+            counts.importQueueCount && counts.importQueueCount > 0
+              ? counts.importQueueCount
+              : undefined,
+        },
         {
           id: 'expenses',
           label: 'Encounters',

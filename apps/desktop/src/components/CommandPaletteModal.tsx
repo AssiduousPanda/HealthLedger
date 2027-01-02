@@ -106,6 +106,13 @@ export function CommandPaletteModal({
         run: () => onNavigate('dashboard'),
       },
       {
+        id: 'act_import',
+        group: 'Quick actions',
+        label: 'Open Import Queue (scan bills, EOBs, receipts, CSV/XLSX)',
+        kind: 'action' as const,
+        run: () => onNavigate('import'),
+      },
+      {
         id: 'act_proof',
         group: 'Quick actions',
         label: 'Filter Encounters needing proof (Grade B / C)',

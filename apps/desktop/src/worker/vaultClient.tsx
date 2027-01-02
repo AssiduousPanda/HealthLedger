@@ -204,6 +204,16 @@ export interface VaultSessionState {
     distributionCount: number;
     documentCount: number;
   }>;
+  stageBlob: (
+    bytes: Uint8Array,
+    blobId?: string,
+  ) => Promise<{ blobId: string; fileHmacHex: string; byteSize: number; paddedByteSize: number }>;
+  commitChunked: (params: {
+    commandType: string;
+    writeSet: RowMutation[];
+    batchId?: string;
+    maxMutationsPerPart?: number;
+  }) => Promise<{ partCount: number; lastCommandId: string; lastSeq: number }>;
 }
 
 const VaultSessionContext = createContext<VaultSessionState | null>(null);
@@ -549,6 +559,43 @@ export function VaultProvider({ children }: { children: ReactNode }) {
     [client],
   );
 
+  const stageBlob = useCallback(
+    async (bytes: Uint8Array, blobId?: string) => {
+      const res = await client.request<Extract<VaultWorkerResponse, { ok: true; op: 'stage_blob' }>>({
+        op: 'stage_blob',
+        bytes,
+        blobId,
+      });
+      return {
+        blobId: res.blobId,
+        fileHmacHex: res.fileHmacHex,
+        byteSize: res.byteSize,
+        paddedByteSize: res.paddedByteSize,
+      };
+    },
+    [client],
+  );
+
+  const commitChunked = useCallback(
+    async (params: {
+      commandType: string;
+      writeSet: RowMutation[];
+      batchId?: string;
+      maxMutationsPerPart?: number;
+    }) => {
+      const res = await client.request<Extract<VaultWorkerResponse, { ok: true; op: 'commit_chunked' }>>({
+        op: 'commit_chunked',
+        ...params,
+      });
+      return {
+        partCount: res.partCount,
+        lastCommandId: res.lastCommandId,
+        lastSeq: res.lastSeq,
+      };
+    },
+    [client],
+  );
+
   return (
     <VaultSessionContext.Provider
       value={{
@@ -583,6 +630,8 @@ export function VaultProvider({ children }: { children: ReactNode }) {
         revertImportBatch,
         mergePersons,
         exportIrsAuditZip,
+        stageBlob,
+        commitChunked,
       }}
     >
       {children}

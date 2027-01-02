@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download, RotateCw, ZoomIn, ZoomOut } from 'lucide-react';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { toArrayBuffer } from '../../../../packages/core/src/index';
+import { rotateNormalizedBbox, toArrayBuffer } from '../../../../packages/core/src/index';
 import { saveBinaryFile } from '../lib/platformHost';
 
 export interface PreviewHighlightBox {
@@ -40,6 +40,14 @@ export function DocumentPreview({
 
   const [pageNumber, setPageNumber] = useState(1);
   const [pageCount, setPageCount] = useState(0);
+  const firstHighlightPage = highlights[0]?.page ?? null;
+
+  useEffect(() => {
+    if (!firstHighlightPage || firstHighlightPage < 1) return;
+    if (pageCount > 0 && firstHighlightPage > pageCount) return;
+    const id = window.setTimeout(() => setPageNumber(firstHighlightPage), 0);
+    return () => window.clearTimeout(id);
+  }, [firstHighlightPage, pageCount]);
   const [zoomMode, setZoomMode] = useState<'fit' | 'manual'>('fit');
   const [manualScale, setManualScale] = useState(1);
   const [renderedScale, setRenderedScale] = useState(1);
@@ -326,7 +334,7 @@ export function DocumentPreview({
                   style={{ border: '1px solid var(--outline)' }}
                 />
                 {pageHighlights.map((hl, idx) => {
-                  const [x0, y0, x1, y1] = hl.bbox;
+                  const [x0, y0, x1, y1] = rotateNormalizedBbox(hl.bbox, rotation);
                   return (
                     <div
                       key={`${idx}-${x0}-${y0}`}
@@ -379,8 +387,30 @@ export function DocumentPreview({
           className="flex flex-1 items-center justify-center overflow-auto p-4"
           style={{ backgroundColor: 'var(--mat-dark)' }}
         >
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={imageUrl} alt={fileName} className="max-h-full max-w-full rounded bg-white object-contain" />
+          <div className="relative inline-block max-h-full max-w-full">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={imageUrl} alt={fileName} className="block max-h-full max-w-full rounded bg-white object-contain" />
+            {highlights
+              .filter((h) => h.page === 1)
+              .map((hl, idx) => {
+                const [x0, y0, x1, y1] = hl.bbox;
+                return (
+                  <div
+                    key={`${idx}-${x0}-${y0}`}
+                    title={hl.label}
+                    className="pointer-events-none absolute rounded-sm"
+                    style={{
+                      left: `${x0 * 100}%`,
+                      top: `${y0 * 100}%`,
+                      width: `${Math.max(0.01, x1 - x0) * 100}%`,
+                      height: `${Math.max(0.01, y1 - y0) * 100}%`,
+                      backgroundColor: 'rgba(251, 191, 36, 0.25)',
+                      border: '2px solid rgba(180, 83, 9, 0.85)',
+                    }}
+                  />
+                );
+              })}
+          </div>
         </div>
       </div>
     );

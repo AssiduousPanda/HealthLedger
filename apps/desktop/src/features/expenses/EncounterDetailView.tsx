@@ -16,7 +16,8 @@ import {
   Trash2,
   Wallet,
 } from 'lucide-react';
-import { DocumentPreview } from '../../components/DocumentPreview';
+import { parseExpenseProvenanceJson } from '../../../../../packages/core/src/index';
+import { DocumentPreview, type PreviewHighlightBox } from '../../components/DocumentPreview';
 import { SubstantiationBadge } from '../../components/StatusCells';
 import {
   centsToDollarsInput,
@@ -55,6 +56,7 @@ export function EncounterDetailView({
   const [confirmAmt, setConfirmAmt] = useState('');
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [hoveredField, setHoveredField] = useState<string | null>(null);
 
   const expQuery = useVaultQuery<{
     id: string;
@@ -82,11 +84,13 @@ export function EncounterDetailView({
     has_stale_cob_warning: number;
     substantiation_grade: string;
     derived_expense_status: string;
+    provenance_json: string | null;
   }>(
     `SELECT e.id, e.plan_year, e.service_start_date, e.payee_or_provider,
             p.display_name AS patient_name, e.category, e.description,
             e.canonical_claim_number, e.billed_cents, e.allowed_cents,
             e.insurance_paid_cents, e.base_obligation_cents, e.hsa_eligibility,
+            e.provenance_json,
             v.effective_obligation_cents, v.net_paid_cents, v.paid_with_hsa_cents,
             v.net_hsa_reimbursed_cents, v.available_to_reimburse_cents,
             v.over_reimbursed_cents, v.has_eob, v.has_itemized_receipt,
@@ -329,6 +333,12 @@ export function EncounterDetailView({
       ? 'var(--on-error-container)'
       : 'var(--on-warning-container)';
 
+  const parsedProvenance = parseExpenseProvenanceJson(exp.provenance_json);
+  const activeSpan = hoveredField && parsedProvenance?.fieldSpans[hoveredField];
+  const previewHighlights: PreviewHighlightBox[] = activeSpan
+    ? [{ page: activeSpan.page, bbox: activeSpan.bbox, label: hoveredField ?? undefined }]
+    : [];
+
   return (
     <div className="space-y-5">
       <div
@@ -414,6 +424,7 @@ export function EncounterDetailView({
               mimeType={activeDoc.mime_type}
               fileName={activeDoc.standardized_filename}
               className="h-[520px] rounded-none border-0"
+              highlights={previewHighlights}
             />
           ) : (
             <div
@@ -760,7 +771,12 @@ export function EncounterDetailView({
             <div className="flex items-center justify-between">
               <h2 className="hl-headline-md">Financial & Claim Breakdown</h2>
               {exp.canonical_claim_number ? (
-                <span className="tabular-nums hl-label-sm" style={{ color: 'var(--on-surface-variant)' }}>
+                <span
+                  className="tabular-nums hl-label-sm"
+                  style={{ color: 'var(--on-surface-variant)' }}
+                  onMouseEnter={() => setHoveredField('claimId')}
+                  onMouseLeave={() => setHoveredField(null)}
+                >
                   Claim #{exp.canonical_claim_number}
                 </span>
               ) : null}
@@ -770,19 +786,31 @@ export function EncounterDetailView({
               className="grid grid-cols-2 gap-3 rounded-lg p-3.5 tabular-nums sm:grid-cols-4"
               style={{ backgroundColor: 'var(--surface-container-low)', border: '1px solid var(--outline)' }}
             >
-              <div>
+              <div
+                onMouseEnter={() => setHoveredField('billedCents')}
+                onMouseLeave={() => setHoveredField(null)}
+                className="rounded p-1"
+              >
                 <div className="hl-body-sm" style={{ color: 'var(--on-surface-variant)' }}>Billed</div>
                 <div className="mt-0.5 hl-title-md">
                   {exp.billed_cents !== null ? formatCents(Number(exp.billed_cents)) : 'n/a'}
                 </div>
               </div>
-              <div>
+              <div
+                onMouseEnter={() => setHoveredField('allowedCents')}
+                onMouseLeave={() => setHoveredField(null)}
+                className="rounded p-1"
+              >
                 <div className="hl-body-sm" style={{ color: 'var(--on-surface-variant)' }}>Allowed</div>
                 <div className="mt-0.5 hl-title-md">
                   {exp.allowed_cents !== null ? formatCents(Number(exp.allowed_cents)) : 'n/a'}
                 </div>
               </div>
-              <div>
+              <div
+                onMouseEnter={() => setHoveredField('insurancePaidCents')}
+                onMouseLeave={() => setHoveredField(null)}
+                className="rounded p-1"
+              >
                 <div className="hl-body-sm" style={{ color: 'var(--on-surface-variant)' }}>Plan Paid</div>
                 <div className="mt-0.5 hl-title-md">
                   {exp.insurance_paid_cents !== null
@@ -790,13 +818,23 @@ export function EncounterDetailView({
                     : 'n/a'}
                 </div>
               </div>
-              <div>
+              <div
+                onMouseEnter={() => setHoveredField('patientResponsibilityCents')}
+                onMouseLeave={() => setHoveredField(null)}
+                className="rounded p-1"
+              >
                 <div className="hl-body-sm" style={{ color: 'var(--on-surface-variant)' }}>Patient Resp.</div>
                 <div className="mt-0.5 hl-title-md" style={{ color: 'var(--primary)' }}>
                   {formatCents(Number(exp.effective_obligation_cents))}
                 </div>
               </div>
             </div>
+            {parsedProvenance ? (
+              <p className="hl-caption-xs" style={{ color: 'var(--on-surface-variant)' }}>
+                Hover a breakdown field to highlight its source span · {parsedProvenance.ocrEngineVersion} ·{' '}
+                {parsedProvenance.parserVersion}
+              </p>
+            ) : null}
 
             <div className="grid grid-cols-2 gap-3 text-sm">
               <div>
