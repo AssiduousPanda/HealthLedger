@@ -10,6 +10,12 @@ import type { TailCommandSummary } from '../engine/m3bCommands';
 import type { V1ToV2MigrationResult, V1UnlockCredential } from '../migration/v1Types';
 import type { RowMutation, SqlValue } from '../recovery/offlineVault';
 import type { ExternalTrustStateV2, ForkResolutionIntentV2 } from '../storage/vaultFs';
+import type {
+  CloudRecoveryResultV2,
+  DecryptedInboxItemV2,
+  QrCompanionPairingPayloadV2,
+  SyncRunResultV2,
+} from '../sync/syncTypesV2';
 
 export interface MessageEndpoint {
   postMessage(message: unknown): void;
@@ -210,6 +216,57 @@ export type VaultWorkerRequest =
       writeSet: RowMutation[];
       batchId?: string;
       maxMutationsPerPart?: number;
+    }
+  | {
+      kind?: 'vault_req';
+      id: string;
+      op: 'recover_from_cloud';
+      deviceId: string;
+      syncUrl: string;
+      publishableKey: string;
+      email: string;
+      password: string;
+      householdId: string;
+      credential:
+        | { mode: 'passphrase'; passphrase: string }
+        | { mode: 'recovery'; recoveryKey: string };
+    }
+  | {
+      kind?: 'vault_req';
+      id: string;
+      op: 'sync_now';
+      syncUrl: string;
+      publishableKey: string;
+      email?: string;
+      password?: string;
+      createCheckpointIfTailAtLeast?: number;
+    }
+  | {
+      kind?: 'vault_req';
+      id: string;
+      op: 'pull_pending_inbox';
+      syncUrl: string;
+      publishableKey: string;
+      email?: string;
+      password?: string;
+    }
+  | {
+      kind?: 'vault_req';
+      id: string;
+      op: 'ack_pending_inbox';
+      syncUrl: string;
+      publishableKey: string;
+      inboxId: string;
+      status: 'processed' | 'dismissed';
+      email?: string;
+      password?: string;
+    }
+  | {
+      kind?: 'vault_req';
+      id: string;
+      op: 'get_qr_pairing_payload';
+      syncUrl: string;
+      publishableKey: string;
     };
 
 export type VaultWorkerResponse =
@@ -392,5 +449,44 @@ export type VaultWorkerResponse =
       partCount: number;
       lastCommandId: string;
       lastSeq: number;
+    }
+  | {
+      kind?: 'vault_res';
+      id: string;
+      ok: true;
+      op: 'recover_from_cloud';
+      result: CloudRecoveryResultV2;
+      seq: number;
+      status: VaultEngineStatus;
+    }
+  | {
+      kind?: 'vault_res';
+      id: string;
+      ok: true;
+      op: 'sync_now';
+      result: SyncRunResultV2;
+    }
+  | {
+      kind?: 'vault_res';
+      id: string;
+      ok: true;
+      op: 'pull_pending_inbox';
+      items: DecryptedInboxItemV2[];
+      failedItems: Array<{ inboxId: string; error: string }>;
+    }
+  | {
+      kind?: 'vault_res';
+      id: string;
+      ok: true;
+      op: 'ack_pending_inbox';
+      inboxId: string;
+      status: 'processed' | 'dismissed';
+    }
+  | {
+      kind?: 'vault_res';
+      id: string;
+      ok: true;
+      op: 'get_qr_pairing_payload';
+      payload: QrCompanionPairingPayloadV2;
     }
   | { kind?: 'vault_res'; id: string; ok: false; error: string };

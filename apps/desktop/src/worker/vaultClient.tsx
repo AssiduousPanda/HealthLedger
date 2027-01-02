@@ -14,15 +14,19 @@ import {
 import {
   attachHostStorageBridge,
   type BackupVerifySummary,
+  type CloudRecoveryResultV2,
   type CreateVaultWorkerParams,
+  type DecryptedInboxItemV2,
   type ExternalTrustStore,
   type ForkInfo,
   type LocalDevicePrfRecord,
   type MessageEndpoint,
   type MigrateV1ZipWorkerParams,
   type OpenVaultWorkerParams,
+  type QrCompanionPairingPayloadV2,
   type RowMutation,
   type SqlValue,
+  type SyncRunResultV2,
   type TailCommandSummary,
   type VaultEngineStatus,
   type VaultStorageAdapter,
@@ -214,6 +218,48 @@ export interface VaultSessionState {
     batchId?: string;
     maxMutationsPerPart?: number;
   }) => Promise<{ partCount: number; lastCommandId: string; lastSeq: number }>;
+  recoverFromCloud: (
+    vaultPath: string,
+    params: {
+      deviceId: string;
+      syncUrl: string;
+      publishableKey: string;
+      email: string;
+      password: string;
+      householdId: string;
+      credential:
+        | { mode: 'passphrase'; passphrase: string }
+        | { mode: 'recovery'; recoveryKey: string };
+    },
+  ) => Promise<CloudRecoveryResultV2>;
+  syncNow: (params: {
+    syncUrl: string;
+    publishableKey: string;
+    email?: string;
+    password?: string;
+    createCheckpointIfTailAtLeast?: number;
+  }) => Promise<SyncRunResultV2>;
+  pullPendingInbox: (params: {
+    syncUrl: string;
+    publishableKey: string;
+    email?: string;
+    password?: string;
+  }) => Promise<{
+    items: DecryptedInboxItemV2[];
+    failedItems: Array<{ inboxId: string; error: string }>;
+  }>;
+  ackPendingInbox: (params: {
+    syncUrl: string;
+    publishableKey: string;
+    inboxId: string;
+    status: 'processed' | 'dismissed';
+    email?: string;
+    password?: string;
+  }) => Promise<void>;
+  getQrPairingPayload: (params: {
+    syncUrl: string;
+    publishableKey: string;
+  }) => Promise<QrCompanionPairingPayloadV2>;
 }
 
 const VaultSessionContext = createContext<VaultSessionState | null>(null);
@@ -596,6 +642,108 @@ export function VaultProvider({ children }: { children: ReactNode }) {
     [client],
   );
 
+  const recoverFromCloud = useCallback(
+    async (
+      targetPath: string,
+      params: {
+        deviceId: string;
+        syncUrl: string;
+        publishableKey: string;
+        email: string;
+        password: string;
+        householdId: string;
+        credential:
+          | { mode: 'passphrase'; passphrase: string }
+          | { mode: 'recovery'; recoveryKey: string };
+      },
+    ) => {
+      client.setVaultPath(targetPath);
+      const res = await client.request<
+        Extract<VaultWorkerResponse, { ok: true; op: 'recover_from_cloud' }>
+      >({
+        op: 'recover_from_cloud',
+        ...params,
+      });
+      setVaultPath(targetPath);
+      rememberRecentVault({
+        path: targetPath,
+        label: targetPath,
+        householdId: res.result.householdId,
+        lastOpenedAt: new Date().toISOString(),
+      });
+      await refreshStatus();
+      setRevisionToken((n) => n + 1);
+      return res.result;
+    },
+    [client, refreshStatus],
+  );
+
+  const syncNow = useCallback(
+    async (params: {
+      syncUrl: string;
+      publishableKey: string;
+      email?: string;
+      password?: string;
+      createCheckpointIfTailAtLeast?: number;
+    }) => {
+      const res = await client.request<Extract<VaultWorkerResponse, { ok: true; op: 'sync_now' }>>({
+        op: 'sync_now',
+        ...params,
+      });
+      await refreshStatus();
+      return res.result;
+    },
+    [client, refreshStatus],
+  );
+
+  const pullPendingInbox = useCallback(
+    async (params: {
+      syncUrl: string;
+      publishableKey: string;
+      email?: string;
+      password?: string;
+    }) => {
+      const res = await client.request<
+        Extract<VaultWorkerResponse, { ok: true; op: 'pull_pending_inbox' }>
+      >({
+        op: 'pull_pending_inbox',
+        ...params,
+      });
+      return { items: res.items, failedItems: res.failedItems };
+    },
+    [client],
+  );
+
+  const ackPendingInbox = useCallback(
+    async (params: {
+      syncUrl: string;
+      publishableKey: string;
+      inboxId: string;
+      status: 'processed' | 'dismissed';
+      email?: string;
+      password?: string;
+    }) => {
+      await client.request<Extract<VaultWorkerResponse, { ok: true; op: 'ack_pending_inbox' }>>({
+        op: 'ack_pending_inbox',
+        ...params,
+      });
+    },
+    [client],
+  );
+
+  const getQrPairingPayload = useCallback(
+    async (params: { syncUrl: string; publishableKey: string }) => {
+      const res = await client.request<
+        Extract<VaultWorkerResponse, { ok: true; op: 'get_qr_pairing_payload' }>
+      >({
+        op: 'get_qr_pairing_payload',
+        ...params,
+      });
+      return res.payload;
+    },
+    [client],
+  );
+
   return (
     <VaultSessionContext.Provider
       value={{
@@ -632,6 +780,11 @@ export function VaultProvider({ children }: { children: ReactNode }) {
         exportIrsAuditZip,
         stageBlob,
         commitChunked,
+        recoverFromCloud,
+        syncNow,
+        pullPendingInbox,
+        ackPendingInbox,
+        getQrPairingPayload,
       }}
     >
       {children}

@@ -22,6 +22,7 @@ import {
 } from '../../lib/webauthnClient';
 import { useIngestQueue } from '../../worker/ingestClient';
 import { useVaultSession } from '../../worker/vaultClient';
+import { CloudSyncSection } from '../sync/CloudSyncSection';
 
 interface SettingsPanelProps {
   theme: ThemeId;
@@ -609,6 +610,8 @@ export function SettingsPanel({ theme, onChangeTheme, onOpenImportQueue }: Setti
           </p>
         ) : null}
       </section>
+
+      <CloudSyncSection onOpenImportQueue={onOpenImportQueue} />
 
       {error ? (
         <p

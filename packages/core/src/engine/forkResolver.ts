@@ -96,6 +96,19 @@ export async function resolveVaultFork(
         });
       }
     }
+  } else if (opts.mode === 'cloud_wins') {
+    for (const cmd of engine.commandLog) {
+      if (cmd.seq <= opts.forkAncestorSeq) continue;
+      summaryEntries.push({
+        deviceId: cmd.deviceId,
+        seq: cmd.seq,
+        commandId: cmd.commandId,
+        commandType: cmd.payload.commandType,
+        createdAt: cmd.payload.createdAt,
+        domainSummary: cmd.payload.domainSummary ?? null,
+        writeSet: cmd.payload.writeSet,
+      });
+    }
   }
   if (summaryEntries.length > 0) {
     await engine.storage.writeFileAtomic(

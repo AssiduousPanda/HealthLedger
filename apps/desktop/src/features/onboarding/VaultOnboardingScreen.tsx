@@ -11,9 +11,10 @@ import {
 } from '../../lib/platformHost';
 import { assertWindowsHelloPrf, loadLocalPrfRecord } from '../../lib/webauthnClient';
 import { useVaultSession } from '../../worker/vaultClient';
+import { CloudRecoveryForm } from './CloudRecoveryForm';
 import { RecoveryKeyQuizModal } from './RecoveryKeyQuizModal';
 
-type OnboardingMode = 'open' | 'create' | 'migrate';
+type OnboardingMode = 'open' | 'create' | 'migrate' | 'cloud';
 
 interface PendingQuizState {
   recoveryKey: string;
@@ -290,7 +291,7 @@ export function VaultOnboardingScreen() {
           <div
             role="tablist"
             aria-label="Vault action"
-            className="grid grid-cols-3 rounded-lg p-1 text-sm font-medium"
+            className="grid grid-cols-2 gap-1 rounded-lg p-1 text-sm font-medium sm:grid-cols-4"
             style={{
               backgroundColor: 'var(--bg-subtle)',
               border: '1px solid var(--border-hairline)',
@@ -299,7 +300,8 @@ export function VaultOnboardingScreen() {
             {([
               ['open', 'Open vault'],
               ['create', 'Create vault'],
-              ['migrate', 'Import v1 backup'],
+              ['migrate', 'Import v1'],
+              ['cloud', 'Cloud recovery'],
             ] as const).map(([id, label]) => {
               const active = mode === id;
               return (
@@ -605,6 +607,15 @@ export function VaultOnboardingScreen() {
                 {busy ? 'Migrating and verifying parity...' : 'Migrate v1 backup to v2'}
               </button>
             </form>
+          ) : null}
+
+          {mode === 'cloud' ? (
+            <CloudRecoveryForm
+              vaultPath={vaultPath}
+              busy={busy}
+              onBusyChange={setBusy}
+              onError={setError}
+            />
           ) : null}
 
           {error ? (

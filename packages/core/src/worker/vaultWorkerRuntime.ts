@@ -37,6 +37,8 @@ import type {
 } from './vaultWorkerProtocol';
 import { handleM3bWorkerRequest } from './vaultWorkerM3bHandlers';
 import { handleM4WorkerRequest } from './vaultWorkerM4Handlers';
+import { type CachedCloudSession, handleM5aWorkerRequest } from './vaultWorkerM5aHandlers';
+import type { createSupabaseJsSyncTransportV2 } from '../sync/supabaseJsTransportV2';
 import { createWorkerSideStorageAdapters } from './workerStorageBridge';
 
 const READ_ONLY_MUTATION_KEYWORDS =
@@ -71,6 +73,7 @@ export interface AttachVaultWorkerRuntimeOptions {
   getSqliteFactory: () => Promise<SqliteDriverFactory>;
   storage?: VaultStorageAdapter;
   trustStore?: ExternalTrustStore;
+  cloudTransportFactory?: typeof createSupabaseJsSyncTransportV2;
 }
 
 export function attachVaultWorkerRuntime(opts: AttachVaultWorkerRuntimeOptions): () => void {
@@ -81,8 +84,10 @@ export function attachVaultWorkerRuntime(opts: AttachVaultWorkerRuntimeOptions):
 
   let activeEngine: VaultEngine | null = null;
   let activeHmk: Uint8Array<ArrayBuffer> | null = null;
+  let cachedCloudSession: CachedCloudSession | null = null;
 
   const lockActiveVault = () => {
+    cachedCloudSession = null;
     if (activeHmk) {
       zeroizeBytes(activeHmk);
       activeHmk = null;
@@ -579,6 +584,30 @@ export function attachVaultWorkerRuntime(opts: AttachVaultWorkerRuntimeOptions):
       case 'stage_blob':
       case 'commit_chunked': {
         return handleM4WorkerRequest(req, requireEngine(), emitChanged);
+      }
+
+      case 'recover_from_cloud':
+      case 'sync_now':
+      case 'pull_pending_inbox':
+      case 'ack_pending_inbox':
+      case 'get_qr_pairing_payload': {
+        return handleM5aWorkerRequest(req, {
+          storage,
+          trustStore,
+          getSqliteFactory: opts.getSqliteFactory,
+          getActiveEngine: () => activeEngine,
+          setActiveSession: (engine, hmk) => {
+            activeEngine = engine;
+            activeHmk = hmk;
+          },
+          lockActiveVault,
+          emitChanged,
+          getCachedCloudSession: () => cachedCloudSession,
+          setCachedCloudSession: (session) => {
+            cachedCloudSession = session;
+          },
+          transportFactory: opts.cloudTransportFactory,
+        });
       }
     }
   };
