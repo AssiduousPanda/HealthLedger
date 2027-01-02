@@ -1,50 +1,38 @@
 /**
- * Needs Attention Home (`M3b`, SPEC-v2 §8).
- * Replaces the M3a Overview snapshot with household HSA KPIs, actionable queues
- * (including 1-click payment proof dollar confirmation `B -> A`), and undo/batch-revert controls.
+ * Stitch Dashboard (`screens/dashboard/Dashboard.html`).
+ * Consolidated Attention Strip, 3-column elevated KPI grid with deductible progress bar
+ * and Pub 969 grade ratio bar, plus Recent Encounters ledger with explicit scope toggle.
  */
 
-import { useEffect, useState } from 'react';
-import { AlertTriangle, RotateCcw } from 'lucide-react';
-import type { TailCommandSummary } from '../../../../../packages/core/src/index';
+import { useMemo, useState } from 'react';
+import { ArrowRight, Banknote, Bell, ClipboardCheck, Wallet } from 'lucide-react';
+import { SubstantiationBadge } from '../../components/StatusCells';
 import {
   VaultDocumentModal,
   type VaultDocumentPreviewTarget,
 } from '../../components/VaultDocumentModal';
-import { centsToDollarsInput, formatCents, parseDollarsToCentsInput } from '../../lib/money';
+import { EXPENSE_CATEGORY_LABELS, formatCents, formatShortDate } from '../../lib/money';
 import { loadLastDrillAt } from '../../lib/platformHost';
-import { useVaultQuery, useVaultSession } from '../../worker/vaultClient';
+import { useVaultQuery } from '../../worker/vaultClient';
+import { AttentionQueuesSection, type UnconfirmedProofRow } from './AttentionQueuesSection';
 
 interface NeedsAttentionPanelProps {
   onOpenBackup: () => void;
   onInspectExpense: (expenseId: string, mode: 'detail' | 'why') => void;
+  onOpenNeedsProofLedger: () => void;
   onNavigateTab: (tab: 'expenses' | 'payments' | 'hsa' | 'household') => void;
-}
-
-interface UnconfirmedProofRow {
-  document_id: string;
-  blob_id: string;
-  mime_type: string;
-  standardized_filename: string;
-  target_type: string;
-  target_id: string;
-  suggested_cents: number;
-  label: string;
-  [key: string]: string | number | null;
 }
 
 export function NeedsAttentionPanel({
   onOpenBackup,
   onInspectExpense,
+  onOpenNeedsProofLedger,
   onNavigateTab,
 }: NeedsAttentionPanelProps) {
-  const session = useVaultSession();
   const [nowMs] = useState(() => Date.now());
+  const [scope, setScope] = useState<'recent' | 'attention'>('recent');
   const [previewTarget, setPreviewTarget] = useState<VaultDocumentPreviewTarget | null>(null);
-  const [proofInputs, setProofInputs] = useState<Record<string, string>>({});
-  const [busyKey, setBusyKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
-  const [tailCommands, setTailCommands] = useState<TailCommandSummary[]>([]);
 
   const summaryQuery = useVaultQuery<{
     total_available_to_reimburse_cents: number;
@@ -54,26 +42,71 @@ export function NeedsAttentionPanel({
     total_actionable_hsa_alert_cents: number;
   }>('SELECT * FROM v_household_hsa_summary');
 
-  const countsQuery = useVaultQuery<{
-    expense_count: number;
-    person_count: number;
+  const metaQuery = useVaultQuery<{
+    earliest_hsa_date: string | null;
     self_count: number;
-    account_count: number;
-    doc_count: number;
+    last_backup_at: string | null;
   }>(`
     SELECT
-      (SELECT COUNT(*) FROM expenses WHERE deleted_at IS NULL) AS expense_count,
-      (SELECT COUNT(*) FROM persons WHERE deleted_at IS NULL) AS person_count,
+      (SELECT MIN(effective_established_date) FROM hsa_accounts WHERE deleted_at IS NULL) AS earliest_hsa_date,
       (SELECT COUNT(*) FROM persons WHERE deleted_at IS NULL AND relationship = 'self') AS self_count,
-      (SELECT COUNT(*) FROM hsa_accounts WHERE deleted_at IS NULL) AS account_count,
-      (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL) AS doc_count
+      (SELECT last_backup_at FROM household_config LIMIT 1) AS last_backup_at
   `);
 
   const gradesQuery = useVaultQuery<{ substantiation_grade: string; cnt: number }>(`
     SELECT substantiation_grade, COUNT(*) AS cnt
     FROM v_expense_substantiation
     GROUP BY substantiation_grade
-    ORDER BY substantiation_grade ASC
+  `);
+
+  const encountersQuery = useVaultQuery<{
+    expense_id: string;
+    plan_year: number;
+    service_start_date: string;
+    payee_or_provider: string;
+    category: string;
+    patient_name: string;
+    billed_cents: number | null;
+    allowed_cents: number | null;
+    effective_obligation_cents: number;
+    net_paid_cents: number;
+    paid_with_hsa_cents: number;
+    substantiation_grade: string;
+    derived_expense_status: string;
+    over_reimbursed_cents: number;
+    nonqualified_hsa_card_spend_cents: number;
+    has_stale_cob_warning: number;
+    primary_payment_label: string | null;
+  }>(`
+    SELECT
+      v.expense_id,
+      e.plan_year,
+      e.service_start_date,
+      e.payee_or_provider,
+      e.category,
+      p.display_name AS patient_name,
+      e.billed_cents,
+      e.allowed_cents,
+      v.effective_obligation_cents,
+      v.net_paid_cents,
+      v.paid_with_hsa_cents,
+      v.substantiation_grade,
+      v.derived_expense_status,
+      v.over_reimbursed_cents,
+      v.nonqualified_hsa_card_spend_cents,
+      v.has_stale_cob_warning,
+      (
+        SELECT pt.payee || CASE WHEN pt.card_last4 IS NOT NULL AND pt.card_last4 <> '' THEN ' ··' || pt.card_last4 ELSE '' END
+        FROM payment_allocations pa
+        JOIN payment_transactions pt ON pt.id = pa.payment_id
+        WHERE pa.expense_id = e.id AND pa.deleted_at IS NULL AND pt.deleted_at IS NULL AND pt.payment_status = 'paid'
+        ORDER BY pt.payment_date DESC LIMIT 1
+      ) AS primary_payment_label
+    FROM v_expense_substantiation v
+    JOIN expenses e ON e.id = v.expense_id
+    JOIN persons p ON p.id = e.person_id
+    WHERE e.deleted_at IS NULL
+    ORDER BY e.service_start_date DESC, e.id DESC
   `);
 
   const unconfirmedProofsQuery = useVaultQuery<UnconfirmedProofRow>(`
@@ -107,84 +140,21 @@ export function NeedsAttentionPanel({
     LIMIT 25
   `);
 
-  const expenseAlertsQuery = useVaultQuery<{
-    expense_id: string;
-    service_start_date: string;
-    payee_or_provider: string;
-    derived_expense_status: string;
-    effective_obligation_cents: number;
-    net_paid_cents: number;
-    over_reimbursed_cents: number;
-    nonqualified_hsa_card_spend_cents: number;
-    has_stale_cob_warning: number;
+  const plansQuery = useVaultQuery<{
+    plan_year: number;
+    annual_deductible_ind_cents: number;
+    is_active_plan: number;
   }>(`
-    SELECT
-      v.expense_id,
-      e.service_start_date,
-      e.payee_or_provider,
-      v.derived_expense_status,
-      v.effective_obligation_cents,
-      v.net_paid_cents,
-      v.over_reimbursed_cents,
-      v.nonqualified_hsa_card_spend_cents,
-      v.has_stale_cob_warning
-    FROM v_expense_substantiation v
-    JOIN expenses e ON e.id = v.expense_id
-    WHERE v.derived_expense_status IN ('overpaid_credit_due', 'deleted_with_active_hsa_draw')
-       OR v.over_reimbursed_cents > 0
-       OR v.nonqualified_hsa_card_spend_cents > 0
-       OR v.has_stale_cob_warning = 1
-    ORDER BY e.service_start_date DESC
-    LIMIT 40
+    SELECT plan_year, annual_deductible_ind_cents, is_active_plan
+    FROM insurance_plans
+    WHERE deleted_at IS NULL
+    ORDER BY is_active_plan DESC, plan_year DESC
+    LIMIT 1
   `);
 
-  const unlinkedDistsQuery = useVaultQuery<{
-    distribution_id: string;
-    distribution_date: string;
-    custodian_name: string;
-    total_cents: number;
-    unsubstantiated_distribution_cents: number;
-  }>(`
-    SELECT
-      a.distribution_id,
-      a.distribution_date,
-      ha.custodian_name,
-      a.total_cents,
-      a.unsubstantiated_distribution_cents
-    FROM v_hsa_distribution_audit a
-    JOIN hsa_accounts ha ON ha.id = a.hsa_account_id
-    WHERE a.unsubstantiated_distribution_cents > 0
-    ORDER BY a.distribution_date DESC
-  `);
-
-  const batchesQuery = useVaultQuery<{
-    id: string;
-    source_type: string;
-    description: string;
-    item_count: number;
-    created_at: string;
-    reverted_at: string | null;
-  }>(`
-    SELECT id, source_type, description, item_count, created_at, reverted_at
-    FROM import_batches
-    ORDER BY created_at DESC
-    LIMIT 10
-  `);
-
-  useEffect(() => {
-    let cancelled = false;
-    session
-      .listTailCommands(12)
-      .then((list) => {
-        if (!cancelled) setTailCommands(list);
-      })
-      .catch(() => {
-        if (!cancelled) setTailCommands([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [session, session.revisionToken]);
+  const unlinkedDistsQuery = useVaultQuery<{ cnt: number }>(
+    'SELECT COUNT(*) AS cnt FROM v_hsa_distribution_audit WHERE unsubstantiated_distribution_cents > 0',
+  );
 
   const summary = summaryQuery.rows[0] ?? {
     total_available_to_reimburse_cents: 0,
@@ -193,464 +163,464 @@ export function NeedsAttentionPanel({
     total_nonqualified_hsa_card_spend_cents: 0,
     total_actionable_hsa_alert_cents: 0,
   };
-  const counts = countsQuery.rows[0] ?? {
-    expense_count: 0,
-    person_count: 0,
-    self_count: 0,
-    account_count: 0,
-    doc_count: 0,
-  };
-
+  const meta = metaQuery.rows[0];
   const gradeMap = new Map<string, number>();
   for (const g of gradesQuery.rows) {
     gradeMap.set(String(g.substantiation_grade), Number(g.cnt ?? 0));
   }
+  const gradeA = gradeMap.get('A') ?? 0;
+  const gradeB = (gradeMap.get('B') ?? 0) + (gradeMap.get('B_AUTO') ?? 0);
+  const gradeC = gradeMap.get('C') ?? 0;
+  const totalGraded = gradeA + gradeB + gradeC;
+  const readyPct = totalGraded > 0 ? Math.round((gradeA / totalGraded) * 100) : 100;
+  const pctA = totalGraded > 0 ? Math.round((gradeA / totalGraded) * 100) : 0;
+  const pctB = totalGraded > 0 ? Math.round((gradeB / totalGraded) * 100) : 0;
+  const pctC = totalGraded > 0 ? Math.max(0, 100 - pctA - pctB) : 0;
+
+  const focusYear = useMemo(() => {
+    if (plansQuery.rows[0]?.plan_year) return Number(plansQuery.rows[0].plan_year);
+    if (encountersQuery.rows[0]?.plan_year) return Number(encountersQuery.rows[0].plan_year);
+    return new Date(nowMs).getUTCFullYear();
+  }, [plansQuery.rows, encountersQuery.rows, nowMs]);
+
+  const ytdTotals = useMemo(() => {
+    let paidCents = 0;
+    let directHsaCents = 0;
+    let obligationCents = 0;
+    for (const r of encountersQuery.rows) {
+      if (Number(r.plan_year) !== focusYear) continue;
+      paidCents += Math.max(0, Number(r.net_paid_cents));
+      directHsaCents += Math.max(0, Number(r.paid_with_hsa_cents));
+      obligationCents += Math.max(0, Number(r.effective_obligation_cents));
+    }
+    return {
+      paidCents,
+      directHsaCents,
+      cardCents: Math.max(0, paidCents - directHsaCents),
+      obligationCents,
+    };
+  }, [encountersQuery.rows, focusYear]);
+
+  const activePlan = plansQuery.rows[0] ?? null;
+  const dedTarget = activePlan ? Math.max(0, Number(activePlan.annual_deductible_ind_cents)) : 0;
+  const dedUsed = Math.min(dedTarget, ytdTotals.obligationCents);
+  const dedPct = dedTarget > 0 ? Math.round((dedUsed / dedTarget) * 100) : 0;
+
+  const cutoff90Iso = new Date(nowMs - 90 * 86_400_000).toISOString().slice(0, 10);
+  const attentionRows = useMemo(
+    () =>
+      encountersQuery.rows.filter(
+        (r) =>
+          r.substantiation_grade !== 'A' ||
+          r.derived_expense_status === 'overpaid_credit_due' ||
+          Number(r.over_reimbursed_cents) > 0 ||
+          Number(r.nonqualified_hsa_card_spend_cents) > 0 ||
+          Number(r.has_stale_cob_warning) === 1,
+      ),
+    [encountersQuery.rows],
+  );
+  const recentRows = useMemo(() => {
+    const within90 = encountersQuery.rows.filter((r) => r.service_start_date >= cutoff90Iso);
+    return within90.length > 0 ? within90.slice(0, 8) : encountersQuery.rows.slice(0, 8);
+  }, [encountersQuery.rows, cutoff90Iso]);
+
+  const displayedRows = scope === 'recent' ? recentRows : attentionRows.slice(0, 20);
+  const scopeLabel =
+    scope === 'recent'
+      ? `Last 90 days · Showing ${displayedRows.length} of ${encountersQuery.rows.length}`
+      : `Needs attention · Showing ${displayedRows.length} of ${encountersQuery.rows.length}`;
 
   const lastDrillIso = loadLastDrillAt();
   const daysSinceDrill = lastDrillIso
     ? Math.floor((nowMs - Date.parse(lastDrillIso)) / 86_400_000)
     : null;
-  const drillOverdue = daysSinceDrill === null || daysSinceDrill > 365;
+  const daysSinceBackup = meta?.last_backup_at
+    ? Math.max(0, Math.floor((nowMs - Date.parse(meta.last_backup_at)) / 86_400_000))
+    : null;
+  const unlinkedCount = Number(unlinkedDistsQuery.rows[0]?.cnt ?? 0);
+  const duplicateSelfCount = Number(meta?.self_count ?? 0);
 
-  async function handleConfirmProofAmount(row: UnconfirmedProofRow) {
-    const raw = proofInputs[row.document_id] ?? centsToDollarsInput(Number(row.suggested_cents));
-    const cents = parseDollarsToCentsInput(raw, { allowZero: false });
-    if (cents === null || cents <= 0) {
-      setFeedback({ kind: 'err', text: 'Enter a valid positive dollar amount to confirm proof.' });
-      return;
-    }
-    setBusyKey(row.document_id);
-    setFeedback(null);
-    try {
-      await session.commit(
-        'ConfirmDocumentAmount',
-        [
-          {
-            op: 'update',
-            table: 'documents',
-            pk: { id: row.document_id },
-            after: { documented_amount_cents: cents },
-          },
-        ],
-        { documentId: row.document_id, documentedAmountCents: cents },
-      );
-      setFeedback({
-        kind: 'ok',
-        text: `Confirmed ${formatCents(cents)} on ${row.standardized_filename}. Evidence grade recalculated.`,
-      });
-    } catch (err) {
-      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setBusyKey(null);
-    }
+  const attentionSummaryParts: string[] = [];
+  if (attentionRows.length > 0) {
+    attentionSummaryParts.push(`${attentionRows.length} encounter(s) need substantiation`);
   }
-
-  async function handleUndoCommand(commandId: string) {
-    setBusyKey(`undo_${commandId}`);
-    setFeedback(null);
-    try {
-      const nextSeq = await session.undo(commandId);
-      setFeedback({ kind: 'ok', text: `Command undone cleanly (new seq ${nextSeq}).` });
-    } catch (err) {
-      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setBusyKey(null);
-    }
+  if (unconfirmedProofsQuery.rows.length > 0) {
+    attentionSummaryParts.push(
+      `${unconfirmedProofsQuery.rows.length} payment proof(s) await confirmation`,
+    );
   }
-
-  async function handleRevertBatch(batchId: string) {
-    setBusyKey(`batch_${batchId}`);
-    setFeedback(null);
-    try {
-      const res = await session.revertImportBatch(batchId);
-      setFeedback({
-        kind: 'ok',
-        text: `Reverted import batch across ${res.partCount} command part(s).`,
-      });
-    } catch (err) {
-      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setBusyKey(null);
-    }
+  if (unlinkedCount > 0) {
+    attentionSummaryParts.push(`${unlinkedCount} unlinked HSA draw(s)`);
   }
-
-  const totalAlerts =
-    expenseAlertsQuery.rows.length +
-    unlinkedDistsQuery.rows.length +
-    unconfirmedProofsQuery.rows.length;
+  if (duplicateSelfCount > 1) {
+    attentionSummaryParts.push(`${duplicateSelfCount} duplicate self profiles`);
+  }
+  if (daysSinceBackup === null) {
+    attentionSummaryParts.push('Encrypted backup not yet exported');
+  } else if (daysSinceBackup > 14) {
+    attentionSummaryParts.push(`Encrypted backup is ${daysSinceBackup} days old`);
+  } else if (daysSinceDrill === null || daysSinceDrill > 365) {
+    attentionSummaryParts.push('Annual recovery drill recommended');
+  }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-baseline justify-between gap-3">
-        <h1 className="text-xl font-semibold">Needs attention</h1>
-        <span className="text-sm tabular-nums" style={{ color: 'var(--text-muted)' }}>
-          {counts.expense_count} expenses, {counts.person_count} members, {counts.account_count} HSA accounts, {counts.doc_count} files
-        </span>
-      </div>
-
+    <div className="flex flex-col gap-6">
       {feedback ? (
         <div
           className="rounded-lg px-4 py-2.5 text-sm"
           style={{
-            backgroundColor: feedback.kind === 'ok' ? 'var(--accent-tint)' : 'var(--status-crimson-bg)',
-            border: `1px solid ${feedback.kind === 'ok' ? 'var(--accent-primary)' : 'var(--status-crimson-border)'}`,
-            color: feedback.kind === 'ok' ? 'var(--accent-primary)' : 'var(--status-crimson)',
+            backgroundColor:
+              feedback.kind === 'ok' ? 'var(--success-container)' : 'var(--error-container)',
+            color:
+              feedback.kind === 'ok' ? 'var(--on-success-container)' : 'var(--on-error-container)',
           }}
         >
           {feedback.text}
         </div>
       ) : null}
 
-      {drillOverdue ? (
-        <div
-          className="flex flex-wrap items-center justify-between gap-3 rounded-lg px-4 py-3 text-sm"
-          style={{
-            backgroundColor: 'var(--status-amber-bg)',
-            border: '1px solid var(--status-amber-border)',
-            color: 'var(--status-amber)',
-          }}
-        >
-          <div className="flex items-center gap-2">
-            <AlertTriangle size={16} />
-            <span>
-              {daysSinceDrill === null
-                ? 'Run your first offline backup restore drill to verify recovery access.'
-                : `Last recovery drill was ${daysSinceDrill} days ago. Annual verification is recommended.`}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenBackup}
-            className="hl-transition font-semibold underline underline-offset-2"
-            style={{ color: 'var(--status-amber)' }}
-          >
-            Open backup and drill
-          </button>
-        </div>
-      ) : null}
-
-      {Number(counts.self_count) > 1 ? (
-        <div
-          className="flex flex-wrap items-center justify-between gap-3 rounded-lg px-4 py-3 text-sm"
-          style={{
-            backgroundColor: 'var(--status-amber-bg)',
-            border: '1px solid var(--status-amber-border)',
-            color: 'var(--status-amber)',
-          }}
-        >
-          <span>
-            Detected {counts.self_count} household members marked as self (common after importing legacy backups). Merge duplicates in Household.
-          </span>
-          <button
-            type="button"
-            onClick={() => onNavigateTab('household')}
-            className="hl-transition font-semibold underline underline-offset-2"
-            style={{ color: 'var(--status-amber)' }}
-          >
-            Merge duplicates
-          </button>
-        </div>
-      ) : null}
-
-      <section
-        className="grid grid-cols-1 gap-6 rounded-xl p-5 md:grid-cols-3"
-        style={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-hairline)' }}
-      >
-        <div>
-          <div className="text-sm" style={{ color: 'var(--text-muted)' }}>
-            Available to reimburse
-          </div>
-          <div className="mt-1 text-2xl font-bold tabular-nums" style={{ color: 'var(--accent-primary)' }}>
-            {formatCents(Number(summary.total_available_to_reimburse_cents))}
-          </div>
-        </div>
-        <div className="md:border-l md:pl-6" style={{ borderColor: 'var(--border-hairline)' }}>
-          <div className="text-sm" style={{ color: 'var(--text-muted)' }}>
-            Actionable HSA alerts
-          </div>
-          <div
-            className="mt-1 text-2xl font-bold tabular-nums"
-            style={{
-              color:
-                Number(summary.total_actionable_hsa_alert_cents) > 0
-                  ? 'var(--status-crimson)'
-                  : 'var(--text-ink)',
-            }}
-          >
-            {formatCents(Number(summary.total_actionable_hsa_alert_cents))}
-          </div>
-        </div>
-        <div className="md:border-l md:pl-6" style={{ borderColor: 'var(--border-hairline)' }}>
-          <div className="text-sm" style={{ color: 'var(--text-muted)' }}>
-            Evidence grades (A / B / B auto / C)
-          </div>
-          <div className="mt-1 text-2xl font-bold tabular-nums">
-            {gradeMap.get('A') ?? 0} / {gradeMap.get('B') ?? 0} / {gradeMap.get('B_AUTO') ?? 0} / {gradeMap.get('C') ?? 0}
-          </div>
-        </div>
-      </section>
-
-      {unconfirmedProofsQuery.rows.length > 0 ? (
+      {attentionSummaryParts.length > 0 ? (
         <section
-          className="rounded-xl"
-          style={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-hairline)' }}
+          aria-label="Vault attention"
+          className="flex flex-wrap items-center justify-between gap-4 rounded-lg px-4 py-3"
+          style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--outline)' }}
         >
-          <div
-            className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5"
-            style={{ borderBottom: '1px solid var(--border-hairline)' }}
-          >
-            <h2 className="text-sm font-semibold">Confirm payment proof amounts (upgrade B to A)</h2>
-            <span className="text-sm tabular-nums" style={{ color: 'var(--text-muted)' }}>
-              {unconfirmedProofsQuery.rows.length} awaiting confirmation
+          <div className="flex flex-wrap items-center gap-3">
+            <span
+              className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 hl-label-sm"
+              style={{
+                backgroundColor: 'var(--warning-container)',
+                color: 'var(--on-warning-container)',
+              }}
+            >
+              <Bell size={13} aria-hidden="true" />
+              Attention
             </span>
+            <p className="text-sm tabular-nums">{attentionSummaryParts.join(' · ')}</p>
           </div>
-          <div className="divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
-            {unconfirmedProofsQuery.rows.map((row) => {
-              const val = proofInputs[row.document_id] ?? centsToDollarsInput(Number(row.suggested_cents));
-              return (
-                <div
-                  key={row.document_id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium">{String(row.label)}</div>
-                    <div className="truncate" style={{ color: 'var(--text-muted)' }}>
-                      {String(row.standardized_filename)}
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPreviewTarget({
-                          blobId: String(row.blob_id),
-                          fileName: String(row.standardized_filename),
-                          mimeType: String(row.mime_type),
-                        })
-                      }
-                      className="hl-transition rounded-md px-2.5 py-1.5 font-medium"
-                      style={{ border: '1px solid var(--border-hairline)', color: 'var(--text-ink)' }}
-                    >
-                      Preview
-                    </button>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      aria-label={`Confirmed amount for ${row.standardized_filename}`}
-                      value={val}
-                      onChange={(e) =>
-                        setProofInputs((prev) => ({ ...prev, [row.document_id]: e.target.value }))
-                      }
-                      className="w-28 px-2.5 py-1.5 text-right tabular-nums"
-                    />
-                    <button
-                      type="button"
-                      disabled={busyKey === row.document_id}
-                      onClick={() => void handleConfirmProofAmount(row)}
-                      className="hl-transition rounded-md px-3 py-1.5 font-medium disabled:opacity-50"
-                      style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
-                    >
-                      Confirm amount
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+          <div className="flex flex-wrap items-center gap-2">
+            {duplicateSelfCount > 1 ? (
+              <button
+                type="button"
+                onClick={() => onNavigateTab('household')}
+                className="hl-transition rounded px-3 py-1.5 hl-label-sm"
+                style={{
+                  backgroundColor: 'var(--surface)',
+                  border: '1px solid var(--outline)',
+                  color: 'var(--on-surface)',
+                }}
+              >
+                Merge Duplicates
+              </button>
+            ) : null}
+            {daysSinceBackup === null || daysSinceBackup > 14 ? (
+              <button
+                type="button"
+                onClick={onOpenBackup}
+                className="hl-transition rounded px-3 py-1.5 hl-label-sm"
+                style={{
+                  backgroundColor: 'var(--surface)',
+                  border: '1px solid var(--outline)',
+                  color: 'var(--on-surface)',
+                }}
+              >
+                Export Backup
+              </button>
+            ) : null}
+            {attentionRows.length > 0 ? (
+              <button
+                type="button"
+                onClick={onOpenNeedsProofLedger}
+                className="hl-transition rounded px-3 py-1.5 hl-label-sm"
+                style={{ backgroundColor: 'var(--primary)', color: 'var(--on-primary)' }}
+              >
+                Fix Grade B/C
+              </button>
+            ) : null}
           </div>
         </section>
       ) : null}
 
       <section
-        className="rounded-xl"
-        style={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-hairline)' }}
+        aria-label="Household financial summary"
+        className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-3"
       >
-        <div
-          className="flex items-center justify-between px-5 py-3.5"
-          style={{ borderBottom: '1px solid var(--border-hairline)' }}
+        <article
+          className="flex h-full flex-col justify-between gap-4 rounded-lg p-4"
+          style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--primary)' }}
         >
-          <h2 className="text-sm font-semibold">Ledger and HSA alerts</h2>
-          <span className="text-sm tabular-nums" style={{ color: 'var(--text-muted)' }}>
-            {totalAlerts} item(s)
-          </span>
-        </div>
-
-        {expenseAlertsQuery.rows.length === 0 && unlinkedDistsQuery.rows.length === 0 ? (
-          <div className="px-5 py-6 text-sm" style={{ color: 'var(--text-muted)' }}>
-            No overpayments, stale COB warnings, over-reimbursements, or unlinked HSA distributions detected.
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="uppercase tracking-wide hl-label-sm" style={{ color: 'var(--primary)' }}>
+              HSA Reimbursable Remaining
+            </h2>
+            <Wallet size={17} style={{ color: 'var(--primary)' }} aria-hidden="true" />
           </div>
-        ) : (
-          <div className="divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
-            {unlinkedDistsQuery.rows.map((d) => (
-              <div key={d.distribution_id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm">
-                <div>
-                  <span className="font-medium" style={{ color: 'var(--status-crimson)' }}>
-                    Unlinked HSA draw
-                  </span>{' '}
-                  <span>
-                    {d.custodian_name} ({d.distribution_date}), {formatCents(Number(d.unsubstantiated_distribution_cents))} unlinked of {formatCents(Number(d.total_cents))}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigateTab('hsa')}
-                  className="hl-transition font-medium underline underline-offset-2"
-                  style={{ color: 'var(--accent-primary)' }}
-                >
-                  Open HSA planner
-                </button>
+          <div>
+            <p className="tabular-nums hl-display-lg">
+              {formatCents(Number(summary.total_available_to_reimburse_cents))}
+            </p>
+            <p className="mt-1 tabular-nums hl-body-sm" style={{ color: 'var(--on-surface-variant)' }}>
+              {meta?.earliest_hsa_date
+                ? `Unreimbursed since ${formatShortDate(meta.earliest_hsa_date)}`
+                : 'Add an HSA account to track eligibility'}
+            </p>
+          </div>
+        </article>
+
+        <article
+          className="flex h-full flex-col justify-between gap-3 rounded-lg p-4"
+          style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--outline)' }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2
+              className="uppercase tracking-wide hl-label-sm"
+              style={{ color: 'var(--on-surface-variant)' }}
+            >
+              Out-of-Pocket Paid ({focusYear})
+            </h2>
+            <Banknote size={17} style={{ color: 'var(--on-surface-variant)' }} aria-hidden="true" />
+          </div>
+          <div>
+            <p className="tabular-nums hl-display-lg">{formatCents(ytdTotals.paidCents)}</p>
+            <p className="mt-1 tabular-nums hl-body-sm" style={{ color: 'var(--on-surface-variant)' }}>
+              {formatCents(ytdTotals.cardCents)} Card · {formatCents(ytdTotals.directHsaCents)} Direct HSA
+            </p>
+          </div>
+          {dedTarget > 0 ? (
+            <div className="mt-1 flex flex-col gap-1.5 pt-2.5" style={{ borderTop: '1px solid var(--outline)' }}>
+              <div className="flex items-baseline justify-between gap-2 hl-label-sm">
+                <span style={{ color: 'var(--on-surface-variant)' }}>{focusYear} Deductible</span>
+                <span className="tabular-nums">{formatCents(Math.max(0, dedTarget - dedUsed))} left</span>
               </div>
-            ))}
-
-            {expenseAlertsQuery.rows.map((row) => {
-              const issues: string[] = [];
-              if (row.derived_expense_status === 'overpaid_credit_due') {
-                issues.push(
-                  `Overpaid by ${formatCents(Number(row.net_paid_cents) - Number(row.effective_obligation_cents))}`,
-                );
-              }
-              if (row.derived_expense_status === 'deleted_with_active_hsa_draw') {
-                issues.push('Archived expense still has active HSA draw');
-              }
-              if (Number(row.over_reimbursed_cents) > 0) {
-                issues.push(`Over-reimbursed ${formatCents(Number(row.over_reimbursed_cents))}`);
-              }
-              if (Number(row.nonqualified_hsa_card_spend_cents) > 0) {
-                issues.push(
-                  `Nonqualified HSA card ${formatCents(Number(row.nonqualified_hsa_card_spend_cents))}`,
-                );
-              }
-              if (Number(row.has_stale_cob_warning) === 1) {
-                issues.push('Stale secondary COB revision');
-              }
-              return (
+              <div
+                className="h-2 w-full overflow-hidden rounded-full"
+                style={{ backgroundColor: 'var(--surface-container)' }}
+              >
                 <div
-                  key={row.expense_id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm"
-                >
-                  <div>
-                    <div className="font-medium">
-                      {row.payee_or_provider} ({row.service_start_date})
-                    </div>
-                    <div style={{ color: 'var(--status-crimson)' }}>{issues.join(', ')}</div>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => onInspectExpense(row.expense_id, 'why')}
-                      className="hl-transition font-medium underline underline-offset-2"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      Why this number
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        row.derived_expense_status === 'overpaid_credit_due'
-                          ? onNavigateTab('payments')
-                          : onInspectExpense(row.expense_id, 'detail')
-                      }
-                      className="hl-transition font-medium underline underline-offset-2"
-                      style={{ color: 'var(--accent-primary)' }}
-                    >
-                      {row.derived_expense_status === 'overpaid_credit_due'
-                        ? 'Record refund'
-                        : 'Review expense'}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+                  className="h-full rounded-full"
+                  style={{ width: `${Math.min(100, dedPct)}%`, backgroundColor: 'var(--primary)' }}
+                />
+              </div>
+              <p className="tabular-nums hl-body-sm" style={{ color: 'var(--on-surface-variant)' }}>
+                {formatCents(dedUsed)} / {formatCents(dedTarget)} met ({dedPct}%)
+              </p>
+            </div>
+          ) : Number(summary.total_actionable_hsa_alert_cents) > 0 ? (
+            <p
+              className="pt-2.5 tabular-nums hl-body-sm font-medium"
+              style={{ borderTop: '1px solid var(--outline)', color: 'var(--error)' }}
+            >
+              Actionable HSA alerts: {formatCents(Number(summary.total_actionable_hsa_alert_cents))}
+            </p>
+          ) : null}
+        </article>
+
+        <article
+          className="flex h-full flex-col justify-between gap-4 rounded-lg p-4"
+          style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--outline)' }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2
+              className="uppercase tracking-wide hl-label-sm"
+              style={{ color: 'var(--on-surface-variant)' }}
+            >
+              Pub 969 Audit-Ready
+            </h2>
+            <ClipboardCheck
+              size={17}
+              style={{ color: 'var(--on-surface-variant)' }}
+              aria-hidden="true"
+            />
           </div>
-        )}
+          <div className="flex flex-col gap-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="tabular-nums hl-headline-md">{readyPct}% Ready</span>
+              <span className="tabular-nums hl-body-sm" style={{ color: 'var(--on-surface-variant)' }}>
+                {totalGraded} total
+              </span>
+            </div>
+            <div
+              className="flex h-2.5 w-full overflow-hidden rounded-full"
+              style={{ backgroundColor: 'var(--surface-container)' }}
+            >
+              <div style={{ width: `${pctA}%`, backgroundColor: 'var(--success)' }} title={`Grade A: ${gradeA}`} />
+              <div style={{ width: `${pctB}%`, backgroundColor: 'var(--warning)' }} title={`Grade B: ${gradeB}`} />
+              <div style={{ width: `${pctC}%`, backgroundColor: 'var(--error)' }} title={`Grade C: ${gradeC}`} />
+            </div>
+            <div className="flex items-center justify-between pt-1 tabular-nums hl-label-sm">
+              <span style={{ color: 'var(--on-success-container)' }}>A: {gradeA}</span>
+              <span style={{ color: 'var(--on-warning-container)' }}>B: {gradeB}</span>
+              <span style={{ color: 'var(--on-error-container)' }}>C: {gradeC}</span>
+            </div>
+          </div>
+        </article>
       </section>
 
-      <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <div
-          className="rounded-xl"
-          style={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-hairline)' }}
-        >
-          <div className="px-5 py-3.5" style={{ borderBottom: '1px solid var(--border-hairline)' }}>
-            <h2 className="text-sm font-semibold">Recent commands (undo tail log)</h2>
+      <section aria-label="Recent encounters" className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="hl-headline-md">Recent Encounters</h2>
+              <span
+                className="rounded-full px-2.5 py-0.5 tabular-nums hl-label-sm"
+                style={{
+                  backgroundColor: 'var(--surface)',
+                  border: '1px solid var(--outline)',
+                  color: 'var(--on-surface-variant)',
+                }}
+              >
+                {scopeLabel}
+              </span>
+            </div>
+            <p className="mt-0.5 hl-body-sm" style={{ color: 'var(--on-surface-variant)' }}>
+              Click any row to inspect proof documents and substantiate.
+            </p>
           </div>
-          {tailCommands.length === 0 ? (
-            <div className="px-5 py-5 text-sm" style={{ color: 'var(--text-muted)' }}>
-              No uncheckpointed tail commands since the latest checkpoint.
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              role="tablist"
+              aria-label="Encounter scope"
+              className="inline-flex items-center rounded-full p-0.5"
+              style={{
+                backgroundColor: 'var(--surface-container)',
+                border: '1px solid var(--outline)',
+              }}
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scope === 'recent'}
+                onClick={() => setScope('recent')}
+                className="hl-transition rounded-full px-3 py-1 whitespace-nowrap hl-label-sm"
+                style={{
+                  backgroundColor: scope === 'recent' ? 'var(--surface)' : 'transparent',
+                  border: scope === 'recent' ? '1px solid var(--outline)' : '1px solid transparent',
+                  color: scope === 'recent' ? 'var(--on-surface)' : 'var(--on-surface-variant)',
+                }}
+              >
+                Last 90 days
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scope === 'attention'}
+                onClick={() => setScope('attention')}
+                className="hl-transition rounded-full px-3 py-1 whitespace-nowrap tabular-nums hl-label-sm"
+                style={{
+                  backgroundColor: scope === 'attention' ? 'var(--surface)' : 'transparent',
+                  border: scope === 'attention' ? '1px solid var(--outline)' : '1px solid transparent',
+                  color: scope === 'attention' ? 'var(--on-surface)' : 'var(--on-surface-variant)',
+                }}
+              >
+                Needs attention ({attentionRows.length})
+              </button>
             </div>
-          ) : (
-            <div className="divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
-              {tailCommands.map((cmd) => (
-                <div
-                  key={cmd.commandId}
-                  className="flex items-center justify-between gap-3 px-5 py-2.5 text-sm"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate font-medium">
-                      Seq {cmd.seq}: {cmd.commandType}
-                    </div>
-                    <div className="truncate tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                      {cmd.createdAt.slice(0, 19).replace('T', ' ')}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={busyKey === `undo_${cmd.commandId}` || cmd.commandType === 'UndoCommand'}
-                    onClick={() => void handleUndoCommand(cmd.commandId)}
-                    className="hl-transition inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium disabled:opacity-40"
-                    style={{ border: '1px solid var(--border-hairline)', color: 'var(--text-ink)' }}
-                  >
-                    <RotateCcw size={13} />
-                    Undo
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
+
+            <button
+              type="button"
+              onClick={() => onNavigateTab('expenses')}
+              className="hl-transition inline-flex items-center gap-1 whitespace-nowrap text-sm font-medium hover:underline"
+              style={{ color: 'var(--primary)' }}
+            >
+              View all encounters
+              <ArrowRight size={15} />
+            </button>
+          </div>
         </div>
 
         <div
-          className="rounded-xl"
-          style={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-hairline)' }}
+          className="overflow-hidden rounded-lg"
+          style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--outline)' }}
         >
-          <div className="px-5 py-3.5" style={{ borderBottom: '1px solid var(--border-hairline)' }}>
-            <h2 className="text-sm font-semibold">Import batches</h2>
-          </div>
-          {batchesQuery.rows.length === 0 ? (
-            <div className="px-5 py-5 text-sm" style={{ color: 'var(--text-muted)' }}>
-              No import batches recorded yet.
+          {displayedRows.length === 0 ? (
+            <div className="px-5 py-8 text-sm" style={{ color: 'var(--on-surface-variant)' }}>
+              {scope === 'attention'
+                ? 'Every encounter is currently substantiated and reconciled.'
+                : 'No encounters yet. Add one in Encounters or migrate a v1 backup archive.'}
             </div>
           ) : (
-            <div className="divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
-              {batchesQuery.rows.map((batch) => (
-                <div
-                  key={batch.id}
-                  className="flex items-center justify-between gap-3 px-5 py-2.5 text-sm"
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left">
+                <thead
+                  style={{
+                    backgroundColor: 'var(--surface-container-low)',
+                    borderBottom: '1px solid var(--outline)',
+                  }}
                 >
-                  <div className="min-w-0">
-                    <div className="truncate font-medium">{batch.description}</div>
-                    <div className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                      {batch.source_type}, {batch.item_count} item(s)
-                      {batch.reverted_at ? ' (reverted)' : ''}
-                    </div>
-                  </div>
-                  {batch.reverted_at ? (
-                    <span style={{ color: 'var(--text-muted)' }}>Reverted</span>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={busyKey === `batch_${batch.id}`}
-                      onClick={() => void handleRevertBatch(batch.id)}
-                      className="hl-transition rounded-md px-2.5 py-1 font-medium disabled:opacity-50"
-                      style={{ border: '1px solid var(--border-hairline)', color: 'var(--status-crimson)' }}
+                  <tr style={{ color: 'var(--on-surface-variant)' }}>
+                    <th className="px-4 py-3 uppercase tracking-wide whitespace-nowrap hl-label-sm">
+                      Service Date
+                    </th>
+                    <th className="px-4 py-3 uppercase tracking-wide hl-label-sm">
+                      Provider & Category
+                    </th>
+                    <th className="px-4 py-3 text-right uppercase tracking-wide whitespace-nowrap hl-label-sm">
+                      Patient Resp.
+                    </th>
+                    <th className="px-4 py-3 uppercase tracking-wide hl-label-sm">Payment Source</th>
+                    <th className="px-4 py-3 uppercase tracking-wide hl-label-sm">Substantiation</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y" style={{ borderColor: 'var(--outline)' }}>
+                  {displayedRows.map((row) => (
+                    <tr
+                      key={row.expense_id}
+                      onClick={() => onInspectExpense(row.expense_id, 'detail')}
+                      className="hl-transition cursor-pointer"
+                      style={{ backgroundColor: 'var(--surface)' }}
                     >
-                      Revert batch
-                    </button>
-                  )}
-                </div>
-              ))}
+                      <td className="px-4 py-3.5 tabular-nums whitespace-nowrap text-sm">
+                        {formatShortDate(row.service_start_date)}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <div className="hl-title-md">{row.payee_or_provider}</div>
+                        <div className="hl-body-sm" style={{ color: 'var(--on-surface-variant)' }}>
+                          {EXPENSE_CATEGORY_LABELS[row.category] ?? row.category} · {row.patient_name}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3.5 text-right tabular-nums whitespace-nowrap">
+                        <div className="hl-title-md">
+                          {formatCents(Number(row.effective_obligation_cents))}
+                        </div>
+                        {row.billed_cents !== null ? (
+                          <div className="hl-body-sm" style={{ color: 'var(--on-surface-variant)' }}>
+                            {formatCents(Number(row.billed_cents))} billed
+                            {row.allowed_cents !== null ? ` → ${formatCents(Number(row.allowed_cents))} allowed` : ''}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td className="px-4 py-3.5 hl-body-sm">
+                        {row.primary_payment_label ? (
+                          <span>{row.primary_payment_label}</span>
+                        ) : Number(row.net_paid_cents) < Number(row.effective_obligation_cents) ? (
+                          <span style={{ color: 'var(--on-warning-container)' }}>
+                            Unmatched balance ({formatCents(Math.max(0, Number(row.effective_obligation_cents) - Number(row.net_paid_cents)))})
+                          </span>
+                        ) : (
+                          <span style={{ color: 'var(--on-surface-variant)' }}>No payment linked</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3.5 whitespace-nowrap">
+                        <SubstantiationBadge
+                          grade={row.substantiation_grade}
+                          onClick={() => onInspectExpense(row.expense_id, 'why')}
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </div>
       </section>
+
+      <AttentionQueuesSection
+        proofs={unconfirmedProofsQuery.rows}
+        onPreviewDoc={setPreviewTarget}
+        onFeedback={setFeedback}
+      />
 
       <VaultDocumentModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
     </div>

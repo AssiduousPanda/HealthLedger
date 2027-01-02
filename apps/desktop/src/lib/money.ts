@@ -62,6 +62,32 @@ export function bpsToPercentInput(bps: number | null | undefined): string {
   return frac === 0 ? String(whole) : `${whole}.${String(frac).padStart(2, '0').replace(/0$/, '')}`;
 }
 
+const SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+export function formatShortDate(isoDate: string | null | undefined): string {
+  if (!isoDate) return '';
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(isoDate.trim());
+  if (!match) return isoDate;
+  const year = Number(match[1]);
+  const monthIdx = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  if (monthIdx < 0 || monthIdx > 11 || !Number.isInteger(day)) return isoDate;
+  return `${SHORT_MONTHS[monthIdx]} ${String(day).padStart(2, '0')}, ${year}`;
+}
+
 export function todayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
 }
@@ -90,16 +116,20 @@ export function formatStatusLabel(status: string): string {
 export function formatGradeLabel(grade: string): string {
   switch (grade) {
     case 'A':
-      return 'Grade A';
+      return 'Audit-Ready (A)';
     case 'B':
-      return 'Grade B';
+      return 'Needs Proof (B)';
     case 'B_AUTO':
-      return 'Grade B auto';
+      return 'Auto-Copay (B)';
     case 'C':
-      return 'Grade C';
+      return 'At Risk (C)';
     default:
       return grade;
   }
+}
+
+export function formatGradePillLabel(grade: string): string {
+  return formatGradeLabel(grade);
 }
 
 export const EXPENSE_CATEGORIES = [

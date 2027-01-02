@@ -1,9 +1,62 @@
 /**
- * Three-dimension status table cells (`M3b`, SPEC-v2 §8).
- * Keeps Financial Status, Evidence Completeness Grade, and HSA Status distinct.
+ * Stitch humanized status pills and 3-dimension ledger cells (`components/badge.html`).
+ * Pairs semantic hues with an icon and explicit plain-English text (never color or letter alone).
  */
 
-import { formatCents, formatGradeLabel, formatStatusLabel } from '../lib/money';
+import { AlertTriangle, CheckCircle2, Link2 } from 'lucide-react';
+import { formatCents, formatGradePillLabel, formatStatusLabel } from '../lib/money';
+
+export function SubstantiationBadge({
+  grade,
+  onClick,
+  title = 'Evidence completeness indicator (non-legal). Click for breakdown.',
+}: {
+  grade: string;
+  onClick?: () => void;
+  title?: string;
+}) {
+  const isReady = grade === 'A';
+  const isPartial = grade === 'B' || grade === 'B_AUTO';
+  const bg = isReady
+    ? 'var(--success-container)'
+    : isPartial
+      ? 'var(--warning-container)'
+      : 'var(--error-container)';
+  const color = isReady
+    ? 'var(--on-success-container)'
+    : isPartial
+      ? 'var(--on-warning-container)'
+      : 'var(--on-error-container)';
+
+  const inner = (
+    <span
+      role="status"
+      className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 whitespace-nowrap shrink-0 hl-label-sm"
+      style={{ backgroundColor: bg, color }}
+    >
+      {isReady ? (
+        <CheckCircle2 size={13} aria-hidden="true" />
+      ) : isPartial ? (
+        <Link2 size={13} aria-hidden="true" />
+      ) : (
+        <AlertTriangle size={13} aria-hidden="true" />
+      )}
+      <span>{formatGradePillLabel(grade)}</span>
+    </span>
+  );
+
+  if (!onClick) return inner;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={title}
+      className="hl-transition rounded-full hover:opacity-90"
+    >
+      {inner}
+    </button>
+  );
+}
 
 export function FinancialStatusCell({
   status,
@@ -16,20 +69,20 @@ export function FinancialStatusCell({
 }) {
   const tone =
     status === 'overpaid_credit_due' || status === 'deleted_with_active_hsa_draw'
-      ? 'var(--status-crimson)'
+      ? 'var(--error)'
       : status === 'awaiting_eob' || status === 'balance_due' || status === 'disputed'
-        ? 'var(--status-amber)'
+        ? 'var(--warning)'
         : status === 'paid_in_full'
-          ? 'var(--accent-primary)'
-          : 'var(--text-muted)';
+          ? 'var(--primary)'
+          : 'var(--on-surface-variant)';
 
   const content = (
     <span className="inline-flex flex-col items-start text-left">
-      <span className="font-medium" style={{ color: tone }}>
+      <span className="font-medium whitespace-nowrap" style={{ color: tone }}>
         {formatStatusLabel(status)}
       </span>
       {hasStaleCob === 1 ? (
-        <span className="text-xs" style={{ color: 'var(--status-amber)' }}>
+        <span className="text-xs whitespace-nowrap" style={{ color: 'var(--warning)' }}>
           Stale secondary COB
         </span>
       ) : null}
@@ -55,30 +108,7 @@ export function EvidenceGradeCell({
   grade: string;
   onClick?: () => void;
 }) {
-  const color =
-    grade === 'A'
-      ? 'var(--accent-primary)'
-      : grade === 'B' || grade === 'B_AUTO'
-        ? 'var(--status-amber)'
-        : 'var(--status-crimson)';
-
-  const label = (
-    <span className="font-medium" style={{ color }}>
-      {formatGradeLabel(grade)}
-    </span>
-  );
-
-  if (!onClick) return label;
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="hl-transition rounded px-1 py-0.5 hover:underline"
-      title="Evidence completeness indicator (non-legal). Click for breakdown."
-    >
-      {label}
-    </button>
-  );
+  return <SubstantiationBadge grade={grade} onClick={onClick} />;
 }
 
 export function HsaStatusCell({
@@ -97,24 +127,24 @@ export function HsaStatusCell({
   onClick?: () => void;
 }) {
   let label = 'Not HSA eligible';
-  let color = 'var(--text-muted)';
+  let color = 'var(--on-surface-variant)';
 
   if (overReimbursedCents > 0) {
     label = `Over-reimb. ${formatCents(overReimbursedCents)}`;
-    color = 'var(--status-crimson)';
+    color = 'var(--error)';
   } else if (nonqualifiedCardCents > 0) {
     label = `Nonqual. card ${formatCents(nonqualifiedCardCents)}`;
-    color = 'var(--status-crimson)';
+    color = 'var(--error)';
   } else if (availableCents > 0) {
-    label = `Available ${formatCents(availableCents)}`;
-    color = 'var(--accent-primary)';
+    label = `Held in HSA Bank`;
+    color = 'var(--primary)';
   } else if (netHsaReimbursedCents > 0 || paidWithHsaCents > 0) {
-    label = `Covered ${formatCents(netHsaReimbursedCents + paidWithHsaCents)}`;
-    color = 'var(--text-ink)';
+    label = `HSA Paid ${formatCents(netHsaReimbursedCents + paidWithHsaCents)}`;
+    color = 'var(--on-surface)';
   }
 
   const content = (
-    <span className="tabular-nums font-medium" style={{ color }}>
+    <span className="tabular-nums font-medium whitespace-nowrap" style={{ color }}>
       {label}
     </span>
   );

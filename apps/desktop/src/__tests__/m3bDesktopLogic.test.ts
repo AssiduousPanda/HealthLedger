@@ -8,6 +8,8 @@ import {
   bpsToPercentInput,
   centsToDollarsInput,
   formatCents,
+  formatGradePillLabel,
+  formatShortDate,
   parseDollarsToCentsInput,
   parsePercentToBpsInput,
 } from '../lib/money';
@@ -28,6 +30,12 @@ describe('M3b desktop money helpers', () => {
     expect(parsePercentToBpsInput('22.5')).toBe(2250);
     expect(bpsToPercentInput(2000)).toBe('20');
     expect(bpsToPercentInput(2250)).toBe('22.5');
+    expect(formatShortDate('2026-12-14')).toBe('Dec 14, 2026');
+    expect(formatShortDate('2026-01-01T23:59:59Z')).toBe('Jan 01, 2026');
+    expect(formatGradePillLabel('A')).toBe('Audit-Ready (A)');
+    expect(formatGradePillLabel('B')).toBe('Needs Proof (B)');
+    expect(formatGradePillLabel('B_AUTO')).toBe('Auto-Copay (B)');
+    expect(formatGradePillLabel('C')).toBe('At Risk (C)');
   });
 });
 

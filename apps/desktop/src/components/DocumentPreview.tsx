@@ -1,11 +1,11 @@
 /**
- * Canvas-based DocumentPreview component (`M3b`).
- * Renders PDFs via `pdfjs-dist` `<canvas>` (never `<iframe sandbox>`) and supports
- * normalized [0..1] `SourceSpan.bbox` visual provenance overlays.
+ * Canvas-based DocumentPreview component styled with Stitch dark-mat framing (`EncounterDetail.html`).
+ * Renders PDFs via `pdfjs-dist` `<canvas>` (never `<iframe sandbox>`) with 90-degree rotation
+ * and normalized [0..1] `SourceSpan.bbox` visual provenance overlays.
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, ZoomIn, ZoomOut } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, RotateCw, ZoomIn, ZoomOut } from 'lucide-react';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { toArrayBuffer } from '../../../../packages/core/src/index';
 import { saveBinaryFile } from '../lib/platformHost';
@@ -28,7 +28,7 @@ export function DocumentPreview({
   bytes,
   mimeType,
   fileName,
-  className = 'h-[460px]',
+  className = 'h-[540px]',
   highlights = [],
 }: DocumentPreviewProps) {
   const safeBytes = useMemo(() => toArrayBuffer(bytes), [bytes]);
@@ -43,6 +43,7 @@ export function DocumentPreview({
   const [zoomMode, setZoomMode] = useState<'fit' | 'manual'>('fit');
   const [manualScale, setManualScale] = useState(1);
   const [renderedScale, setRenderedScale] = useState(1);
+  const [rotation, setRotation] = useState(0);
   const [fitSize, setFitSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [rendering, setRendering] = useState(false);
@@ -55,8 +56,8 @@ export function DocumentPreview({
     const el = containerRef.current;
     if (!el) return;
     const updateSize = () => {
-      const nextWidth = Math.max(0, el.clientWidth - 24);
-      const nextHeight = Math.max(0, el.clientHeight - 24);
+      const nextWidth = Math.max(0, el.clientWidth - 32);
+      const nextHeight = Math.max(0, el.clientHeight - 32);
       setFitSize((prev) =>
         Math.abs(prev.width - nextWidth) < 2 && Math.abs(prev.height - nextHeight) < 2
           ? prev
@@ -124,16 +125,16 @@ export function DocumentPreview({
         let effectiveScale = manualScale;
         if (zoomMode === 'fit') {
           const container = containerRef.current;
-          const availW = fitSize.width > 0 ? fitSize.width : Math.max(0, (container?.clientWidth ?? 0) - 24);
-          const availH = fitSize.height > 0 ? fitSize.height : Math.max(0, (container?.clientHeight ?? 0) - 24);
+          const availW = fitSize.width > 0 ? fitSize.width : Math.max(0, (container?.clientWidth ?? 0) - 32);
+          const availH = fitSize.height > 0 ? fitSize.height : Math.max(0, (container?.clientHeight ?? 0) - 32);
           if (availW > 0 && availH > 0) {
-            const baseViewport = page.getViewport({ scale: 1 });
+            const baseViewport = page.getViewport({ scale: 1, rotation });
             const computed = Math.min(availW / baseViewport.width, availH / baseViewport.height);
             effectiveScale = Math.max(0.25, Math.min(2.5, Math.round(computed * 100) / 100));
           }
         }
         setRenderedScale(effectiveScale);
-        const viewport = page.getViewport({ scale: effectiveScale });
+        const viewport = page.getViewport({ scale: effectiveScale, rotation });
         canvas.width = Math.floor(viewport.width * dpr);
         canvas.height = Math.floor(viewport.height * dpr);
         canvas.style.width = `${Math.floor(viewport.width)}px`;
@@ -166,7 +167,7 @@ export function DocumentPreview({
       }
       if (activeLoadingTask) void activeLoadingTask.destroy();
     };
-  }, [safeBytes, fitSize.height, fitSize.width, isPdf, manualScale, pageNumber, zoomMode]);
+  }, [safeBytes, fitSize.height, fitSize.width, isPdf, manualScale, pageNumber, rotation, zoomMode]);
 
   const pageHighlights = highlights.filter((h) => h.page === pageNumber);
 
@@ -182,18 +183,18 @@ export function DocumentPreview({
   }
 
   const toolbarStyle = {
-    backgroundColor: 'var(--bg-surface)',
-    borderBottom: '1px solid var(--border-hairline)',
-    color: 'var(--text-muted)',
+    backgroundColor: 'var(--surface-container-low)',
+    borderBottom: '1px solid var(--outline)',
+    color: 'var(--on-surface-variant)',
   };
 
   if (isPdf) {
     return (
       <div
         className={`flex flex-col overflow-hidden rounded-lg ${className}`}
-        style={{ backgroundColor: 'var(--bg-subtle)', border: '1px solid var(--border-hairline)' }}
+        style={{ backgroundColor: 'var(--mat-dark)', border: '1px solid var(--outline)' }}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-sm" style={toolbarStyle}>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm" style={toolbarStyle}>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -201,11 +202,15 @@ export function DocumentPreview({
               onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
               aria-label="Previous page"
               className="hl-transition rounded p-1 disabled:opacity-40"
-              style={{ border: '1px solid var(--border-hairline)', color: 'var(--text-ink)' }}
+              style={{
+                backgroundColor: 'var(--surface)',
+                border: '1px solid var(--outline)',
+                color: 'var(--on-surface)',
+              }}
             >
               <ChevronLeft size={14} />
             </button>
-            <span className="min-w-[92px] text-center tabular-nums">
+            <span className="min-w-[92px] text-center tabular-nums hl-label-sm">
               {pageCount > 0 ? `Page ${pageNumber} of ${pageCount}` : 'Loading PDF...'}
             </span>
             <button
@@ -214,7 +219,11 @@ export function DocumentPreview({
               onClick={() => setPageNumber((p) => Math.min(pageCount, p + 1))}
               aria-label="Next page"
               className="hl-transition rounded p-1 disabled:opacity-40"
-              style={{ border: '1px solid var(--border-hairline)', color: 'var(--text-ink)' }}
+              style={{
+                backgroundColor: 'var(--surface)',
+                border: '1px solid var(--outline)',
+                color: 'var(--on-surface)',
+              }}
             >
               <ChevronRight size={14} />
             </button>
@@ -229,15 +238,19 @@ export function DocumentPreview({
               }}
               aria-label="Zoom out"
               className="hl-transition rounded p-1 disabled:opacity-40"
-              style={{ border: '1px solid var(--border-hairline)', color: 'var(--text-ink)' }}
+              style={{
+                backgroundColor: 'var(--surface)',
+                border: '1px solid var(--outline)',
+                color: 'var(--on-surface)',
+              }}
             >
               <ZoomOut size={14} />
             </button>
             <button
               type="button"
               onClick={() => setZoomMode('fit')}
-              className="hl-transition min-w-[60px] rounded px-1.5 py-0.5 text-center tabular-nums"
-              style={{ color: 'var(--text-ink)' }}
+              className="hl-transition min-w-[58px] rounded px-1.5 py-0.5 text-center tabular-nums hl-label-sm"
+              style={{ color: 'var(--on-surface)' }}
             >
               {zoomMode === 'fit' ? `Fit ${Math.round(renderedScale * 100)}%` : `${Math.round(renderedScale * 100)}%`}
             </button>
@@ -250,34 +263,56 @@ export function DocumentPreview({
               }}
               aria-label="Zoom in"
               className="hl-transition rounded p-1 disabled:opacity-40"
-              style={{ border: '1px solid var(--border-hairline)', color: 'var(--text-ink)' }}
+              style={{
+                backgroundColor: 'var(--surface)',
+                border: '1px solid var(--outline)',
+                color: 'var(--on-surface)',
+              }}
             >
               <ZoomIn size={14} />
             </button>
             <button
               type="button"
-              onClick={() => void handleSave()}
-              className="hl-transition ml-1 inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium"
+              onClick={() => setRotation((r) => (r + 90) % 360)}
+              aria-label="Rotate page 90 degrees"
+              title="Rotate page"
+              className="hl-transition rounded p-1"
               style={{
-                border: '1px solid var(--border-hairline)',
-                backgroundColor: 'var(--bg-subtle)',
-                color: 'var(--text-ink)',
+                backgroundColor: 'var(--surface)',
+                border: '1px solid var(--outline)',
+                color: 'var(--on-surface)',
               }}
             >
-              <Download size={14} />
+              <RotateCw size={14} />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSave()}
+              className="hl-transition ml-0.5 inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium hl-label-sm"
+              style={{
+                border: '1px solid var(--outline)',
+                backgroundColor: 'var(--surface)',
+                color: 'var(--on-surface)',
+              }}
+            >
+              <Download size={13} />
               Save
             </button>
           </div>
         </div>
-        <div ref={containerRef} className="flex-1 overflow-auto p-3">
+        <div
+          ref={containerRef}
+          className="flex-1 overflow-auto p-4"
+          style={{ backgroundColor: 'var(--mat-dark)' }}
+        >
           {pdfError ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-sm">
-              <p style={{ color: 'var(--status-crimson)' }}>Could not render PDF preview: {pdfError}</p>
+              <p style={{ color: '#fecaca' }}>Could not render PDF preview: {pdfError}</p>
               <button
                 type="button"
                 onClick={() => void handleSave()}
                 className="hl-transition rounded-md px-3 py-1.5 font-medium"
-                style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
+                style={{ backgroundColor: 'var(--primary)', color: 'var(--on-primary)' }}
               >
                 Save PDF instead
               </button>
@@ -288,7 +323,7 @@ export function DocumentPreview({
                 <canvas
                   ref={canvasRef}
                   className="block rounded bg-white"
-                  style={{ border: '1px solid var(--border-hairline)' }}
+                  style={{ border: '1px solid var(--outline)' }}
                 />
                 {pageHighlights.map((hl, idx) => {
                   const [x0, y0, x1, y1] = hl.bbox;
@@ -320,23 +355,32 @@ export function DocumentPreview({
     return (
       <div
         className={`flex flex-col overflow-hidden rounded-lg ${className}`}
-        style={{ backgroundColor: 'var(--bg-subtle)', border: '1px solid var(--border-hairline)' }}
+        style={{ backgroundColor: 'var(--mat-dark)', border: '1px solid var(--outline)' }}
       >
-        <div className="flex items-center justify-between px-3 py-1.5 text-sm" style={toolbarStyle}>
-          <span className="truncate">{fileName}</span>
+        <div className="flex items-center justify-between px-3 py-2 text-sm" style={toolbarStyle}>
+          <span className="truncate font-medium" style={{ color: 'var(--on-surface)' }}>
+            {fileName}
+          </span>
           <button
             type="button"
             onClick={() => void handleSave()}
-            className="hl-transition inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium"
-            style={{ border: '1px solid var(--border-hairline)', color: 'var(--text-ink)' }}
+            className="hl-transition inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium hl-label-sm"
+            style={{
+              backgroundColor: 'var(--surface)',
+              border: '1px solid var(--outline)',
+              color: 'var(--on-surface)',
+            }}
           >
-            <Download size={14} />
+            <Download size={13} />
             Save
           </button>
         </div>
-        <div className="flex flex-1 items-center justify-center overflow-auto p-3">
+        <div
+          className="flex flex-1 items-center justify-center overflow-auto p-4"
+          style={{ backgroundColor: 'var(--mat-dark)' }}
+        >
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={imageUrl} alt={fileName} className="max-h-full max-w-full rounded object-contain" />
+          <img src={imageUrl} alt={fileName} className="max-h-full max-w-full rounded bg-white object-contain" />
         </div>
       </div>
     );
@@ -346,17 +390,19 @@ export function DocumentPreview({
     return (
       <div
         className={`flex flex-col overflow-hidden rounded-lg ${className}`}
-        style={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-hairline)' }}
+        style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--outline)' }}
       >
-        <div className="flex items-center justify-between px-3 py-1.5 text-sm" style={toolbarStyle}>
-          <span className="truncate">{fileName}</span>
+        <div className="flex items-center justify-between px-3 py-2 text-sm" style={toolbarStyle}>
+          <span className="truncate font-medium" style={{ color: 'var(--on-surface)' }}>
+            {fileName}
+          </span>
           <button
             type="button"
             onClick={() => void handleSave()}
-            className="hl-transition inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium"
-            style={{ border: '1px solid var(--border-hairline)', color: 'var(--text-ink)' }}
+            className="hl-transition inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium hl-label-sm"
+            style={{ border: '1px solid var(--outline)', color: 'var(--on-surface)' }}
           >
-            <Download size={14} />
+            <Download size={13} />
             Save
           </button>
         </div>
@@ -368,16 +414,16 @@ export function DocumentPreview({
   return (
     <div
       className={`flex flex-col items-center justify-center gap-3 rounded-lg p-6 text-center ${className}`}
-      style={{ backgroundColor: 'var(--bg-subtle)', border: '1px solid var(--border-hairline)' }}
+      style={{ backgroundColor: 'var(--surface-container)', border: '1px solid var(--outline)' }}
     >
-      <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
+      <p className="text-sm" style={{ color: 'var(--on-surface-variant)' }}>
         Inline preview is unavailable for this file type ({mimeType || 'binary'}).
       </p>
       <button
         type="button"
         onClick={() => void handleSave()}
         className="hl-transition inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-sm font-medium"
-        style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
+        style={{ backgroundColor: 'var(--primary)', color: 'var(--on-primary)' }}
       >
         <Download size={14} />
         Save decrypted file
