@@ -1,0 +1,19 @@
+{
+  "name": "HealthLedger Companion",
+  "short_name": "HealthLedger",
+  "description": "Zero-knowledge read-only healthcare ledger & locked X25519 receipt capture companion",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f4f5f6",
+  "theme_color": "#0b4f3a",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

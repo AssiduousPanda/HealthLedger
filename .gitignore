@@ -13,6 +13,7 @@
 /apps/desktop/src-tauri/target/
 /apps/desktop/dist/*
 !/apps/desktop/dist/.gitkeep
+/apps/pwa/dist/
 next-env.d.ts
 
 # Env files

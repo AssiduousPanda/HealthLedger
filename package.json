@@ -22,6 +22,8 @@
     "desktop:prepare": "node desktop/prepare-standalone.mjs",
     "desktop:v2:dev": "vite --config apps/desktop/vite.config.ts",
     "desktop:v2:build": "vite build --config apps/desktop/vite.config.ts",
+    "pwa:v2:dev": "vite --config apps/pwa/vite.config.ts",
+    "pwa:v2:build": "vite build --config apps/pwa/vite.config.ts",
     "desktop:dev": "electron .",
     "desktop:build": "node desktop/prepare-standalone.mjs && electron-builder --win --config electron-builder.yml --publish never"
   },

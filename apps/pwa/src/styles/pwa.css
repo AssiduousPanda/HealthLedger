@@ -1,0 +1,135 @@
+@import "tailwindcss";
+
+:root,
+html[data-theme="stone"] {
+  color-scheme: light;
+  --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-body: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --surface-canvas: #f4f5f6;
+  --surface: #ffffff;
+  --surface-subtle: #eef1f4;
+  --on-surface: #0f172a;
+  --on-surface-variant: #475569;
+  --outline: #dce0e5;
+  --primary: #0b4f3a;
+  --on-primary: #ffffff;
+  --primary-container: #e6f2ed;
+  --on-primary-container: #002116;
+  --warning-container: #fef3c7;
+  --on-warning-container: #78350f;
+  --warning-border: #fcd34d;
+  --error-container: #fee2e2;
+  --on-error-container: #7f1d1d;
+  --error-border: #fca5a5;
+  --success-container: #d1fae5;
+  --on-success-container: #064e3b;
+}
+
+html[data-theme="spruce"] {
+  color-scheme: dark;
+  --surface-canvas: #091316;
+  --surface: #101e23;
+  --surface-subtle: #162930;
+  --on-surface: #edf4f6;
+  --on-surface-variant: #9eb6c0;
+  --outline: #233c46;
+  --primary: #2dd4a8;
+  --on-primary: #05281f;
+  --primary-container: #113831;
+  --on-primary-container: #a7f3d0;
+  --warning-container: #2d2110;
+  --on-warning-container: #fcd34d;
+  --warning-border: #784b14;
+  --error-container: #311318;
+  --on-error-container: #fecaca;
+  --error-border: #7f1d1d;
+  --success-container: #0f352b;
+  --on-success-container: #6ee7b7;
+}
+
+html[data-theme="editorial"] {
+  color-scheme: light;
+  --surface-canvas: #f7f5f0;
+  --surface: #ffffff;
+  --surface-subtle: #eeebe3;
+  --on-surface: #14213d;
+  --on-surface-variant: #4b5563;
+  --outline: #dfd9cd;
+  --primary: #1d4ed8;
+  --on-primary: #ffffff;
+  --primary-container: #e8efff;
+  --on-primary-container: #1e3a8a;
+  --warning-container: #fef3c7;
+  --on-warning-container: #78350f;
+  --warning-border: #fcd34d;
+  --error-container: #fee2e2;
+  --on-error-container: #7f1d1d;
+  --error-border: #fca5a5;
+  --success-container: #d1fae5;
+  --on-success-container: #064e3b;
+}
+
+@layer base {
+  html,
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: var(--surface-canvas);
+    color: var(--on-surface);
+    font-family: var(--font-body);
+    font-size: 15px;
+    line-height: 21px;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1,
+  h2,
+  h3 {
+    margin: 0;
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
+
+  input,
+  select,
+  textarea {
+    background-color: var(--surface);
+    color: var(--on-surface);
+    border: 1px solid var(--outline);
+    border-radius: 8px;
+    font-size: 16px; /* avoids iOS Safari zoom on focus */
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pwa-safe-top {
+  padding-top: max(env(safe-area-inset-top), 12px);
+}
+
+.pwa-safe-bottom {
+  padding-bottom: max(env(safe-area-inset-bottom), 12px);
+}
+
+.pwa-transition {
+  transition-property: background-color, border-color, color, opacity, transform;
+  transition-duration: 160ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pwa-transition {
+    transition-duration: 0.01ms !important;
+  }
+}

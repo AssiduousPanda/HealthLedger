@@ -1,6 +1,10 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { CheckCircle2, Cloud, Copy, Inbox, RefreshCw, ShieldAlert } from 'lucide-react';
-import type { QrCompanionPairingPayloadV2, SyncRunResultV2 } from '../../../../../packages/core/src/index';
+import {
+  type QrCompanionPairingPayloadV2,
+  renderQrCodeSvgV2,
+  type SyncRunResultV2,
+} from '../../../../../packages/core/src/index';
 import { useIngestQueue } from '../../worker/ingestClient';
 import { useVaultSession } from '../../worker/vaultClient';
 
@@ -48,6 +52,10 @@ export function CloudSyncSection({ onOpenImportQueue }: CloudSyncSectionProps) {
   const [copied, setCopied] = useState(false);
 
   const isConfigured = Boolean(syncUrl.trim() && publishableKey.trim());
+  const pairingQrSvg = useMemo(
+    () => (pairing ? renderQrCodeSvgV2(JSON.stringify(pairing), { pixelSize: 208 }) : null),
+    [pairing],
+  );
 
   function persistConfig() {
     const next: SavedCloudConfig = {
@@ -327,14 +335,14 @@ export function CloudSyncSection({ onOpenImportQueue }: CloudSyncSectionProps) {
 
       {pairing ? (
         <div
-          className="mt-3 space-y-2 rounded-lg p-3"
+          className="mt-3 space-y-3 rounded-lg p-4"
           style={{
             backgroundColor: 'var(--bg-canvas)',
             border: '1px solid var(--border-hairline)',
           }}
         >
           <div className="flex items-center justify-between gap-2 text-xs font-medium">
-            <span>Companion pairing JSON (public X25519 key only — no vault secret)</span>
+            <span>Companion pairing QR (public X25519 key only — no vault secret)</span>
             <button
               type="button"
               onClick={() => void handleCopyPairing()}
@@ -342,12 +350,23 @@ export function CloudSyncSection({ onOpenImportQueue }: CloudSyncSectionProps) {
               style={{ color: 'var(--accent-primary)' }}
             >
               <Copy size={12} />
-              {copied ? 'Copied' : 'Copy'}
+              {copied ? 'Copied' : 'Copy JSON'}
             </button>
           </div>
-          <pre className="overflow-x-auto text-xs tabular-nums" style={{ color: 'var(--text-muted)' }}>
-            {JSON.stringify(pairing, null, 2)}
-          </pre>
+          <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
+            {pairingQrSvg ? (
+              <div
+                role="img"
+                aria-label="HealthLedger Companion 1-QR Pairing Code"
+                className="shrink-0 overflow-hidden rounded-lg bg-white p-2"
+                style={{ border: '1px solid var(--border-hairline)' }}
+                dangerouslySetInnerHTML={{ __html: pairingQrSvg }}
+              />
+            ) : null}
+            <pre className="min-w-0 flex-1 overflow-x-auto text-xs tabular-nums" style={{ color: 'var(--text-muted)' }}>
+              {JSON.stringify(pairing, null, 2)}
+            </pre>
+          </div>
         </div>
       ) : null}
 

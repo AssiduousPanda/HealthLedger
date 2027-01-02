@@ -14,6 +14,8 @@ const eslintConfig = [
       'dist-recovery/**',
       'apps/desktop/src-tauri/target/**',
       'apps/desktop/dist/**',
+      'apps/pwa/dist/**',
+      'apps/pwa/public/sw.js',
       'public/pdf.worker.min.mjs',
       'public/tesseract/**',
     ],

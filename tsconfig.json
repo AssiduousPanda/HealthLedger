@@ -37,6 +37,7 @@
   ],
   "exclude": [
     "node_modules",
-    "apps/desktop/dist"
+    "apps/desktop/dist",
+    "apps/pwa/dist"
   ]
 }
